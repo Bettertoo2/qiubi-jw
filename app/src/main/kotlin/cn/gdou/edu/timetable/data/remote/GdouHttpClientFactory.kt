@@ -100,7 +100,8 @@ object GdouHttpClientFactory {
 
         private val KNOWN_GDOU_IPV4: Map<String, ByteArray> = mapOf(
             "jw.gdou.edu.cn" to byteArrayOf(210.toByte(), 38, 137.toByte(), 108),
-            "authserver.gdou.edu.cn" to byteArrayOf(210.toByte(), 38, 136.toByte(), 93)
+            "authserver.gdou.edu.cn" to byteArrayOf(210.toByte(), 38, 136.toByte(), 93),
+            "webvpn.gdou.edu.cn" to byteArrayOf(210.toByte(), 38, 139.toByte(), 207.toByte())
         )
 
         private val dohClient: OkHttpClient by lazy {

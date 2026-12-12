@@ -45,6 +45,30 @@ class GdouCasAuthClientTest {
                 "<html><body>教学管理信息服务平台</body></html>"
             )
         )
+        assertTrue(
+            GdouCasAuthClient.isAlreadyInJwSystem(
+                "${WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE}/xtgl/index_initMenu.html?jsdm=xs",
+                "<html><body>教学管理信息服务平台</body></html>"
+            )
+        )
+        assertFalse(
+            GdouCasAuthClient.isAlreadyInJwSystem(
+                "${WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE}/sso/jziotlogin?ticket=ST-99",
+                "<html><body>Redirecting...</body></html>"
+            )
+        )
+        assertFalse(
+            GdouCasAuthClient.isAlreadyInJwSystem(
+                "https://webvpn.gdou.edu.cn/",
+                "<html><body>WebVPN Portal</body></html>"
+            )
+        )
+        assertFalse(
+            GdouCasAuthClient.isAlreadyInJwSystem(
+                WengineWebVpnCodec.PROXIED_CAS_LOGIN_URL,
+                "<html><body><input id=\"pwdEncryptSalt\" value=\"abc123\" /></body></html>"
+            )
+        )
     }
 
     @Test
@@ -103,6 +127,17 @@ class GdouCasAuthClientTest {
         val authFallback = GdouHttpClientFactory.Ipv4PreferredDns.staticFallbackIpv4("authserver.gdou.edu.cn")
         assertEquals(1, authFallback.size)
         assertEquals("210.38.136.93", authFallback[0].hostAddress)
+
+        val vpnFallback = GdouHttpClientFactory.Ipv4PreferredDns.staticFallbackIpv4("webvpn.gdou.edu.cn")
+        assertEquals(1, vpnFallback.size)
+        assertEquals("210.38.139.207", vpnFallback[0].hostAddress)
+
+        val vpnIpv6 = InetAddress.getByName("2001:250:300a:100:210:38:139:207")
+        val vpnIpv4 = InetAddress.getByName("210.38.139.207")
+        assertEquals(
+            listOf(vpnIpv4),
+            GdouHttpClientFactory.Ipv4PreferredDns.filterIpv4OnlyForGdou("webvpn.gdou.edu.cn", listOf(vpnIpv6, vpnIpv4))
+        )
     }
 
     @Test

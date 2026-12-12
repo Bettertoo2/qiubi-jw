@@ -36,8 +36,12 @@ data class AppSettings(
     val cachedUpdateJson: String = "",
     val lastSyncTimestamp: Long = 0L,
     val lastSyncStatus: String = "尚未同步",
-    val lastChangeSummary: String = ""
+    val lastChangeSummary: String = "",
+    val networkAccessMode: String = ACCESS_MODE_AUTO,                   // AUTO | DIRECT | WEBVPN
+    val activeJwBaseUrl: String = DIRECT_JW_BASE_URL
 ) {
+    val isActiveChannelWebVpn: Boolean
+        get() = cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec.isWebVpnUrl(activeJwBaseUrl)
     fun currentWeekNumber(today: LocalDate = LocalDate.now()): Int {
         val start = runCatching { LocalDate.parse(semesterStartDate) }.getOrNull() ?: return 1
         val days = java.time.temporal.ChronoUnit.DAYS.between(start, today)
@@ -102,6 +106,10 @@ data class AppSettings(
         const val UPDATE_MIRROR_CUSTOM = "CUSTOM"
         const val DEFAULT_UPDATE_REPO_SPEC = "Bettertoo2/qiubi-jw"
         const val DEFAULT_GHPROXY_PREFIX = "https://gh-proxy.com/"
+        const val ACCESS_MODE_AUTO = "AUTO"
+        const val ACCESS_MODE_DIRECT = "DIRECT"
+        const val ACCESS_MODE_WEBVPN = "WEBVPN"
+        const val DIRECT_JW_BASE_URL = "https://jw.gdou.edu.cn"
 
         fun defaultXnm(today: LocalDate = LocalDate.now()): String {
             return if (today.monthValue >= 8) today.year.toString() else (today.year - 1).toString()
@@ -194,7 +202,11 @@ class AppSettingsStore(context: Context) {
             cachedUpdateJson = prefs.getString(KEY_CACHED_UPDATE_JSON, "") ?: "",
             lastSyncTimestamp = prefs.getLong(KEY_LAST_SYNC_TS, 0L),
             lastSyncStatus = prefs.getString(KEY_LAST_SYNC_STATUS, "尚未同步") ?: "尚未同步",
-            lastChangeSummary = prefs.getString(KEY_LAST_CHANGE_SUMMARY, "") ?: ""
+            lastChangeSummary = prefs.getString(KEY_LAST_CHANGE_SUMMARY, "") ?: "",
+            networkAccessMode = prefs.getString(KEY_NETWORK_ACCESS_MODE, AppSettings.ACCESS_MODE_AUTO)
+                ?: AppSettings.ACCESS_MODE_AUTO,
+            activeJwBaseUrl = prefs.getString(KEY_ACTIVE_JW_BASE_URL, AppSettings.DIRECT_JW_BASE_URL)
+                ?.takeIf { it.isNotBlank() } ?: AppSettings.DIRECT_JW_BASE_URL
         )
     }
 
@@ -336,6 +348,21 @@ class AppSettingsStore(context: Context) {
         _settings.value = read()
     }
 
+    fun updateNetworkAccessMode(mode: String) {
+        val normalized = when (mode) {
+            AppSettings.ACCESS_MODE_DIRECT, AppSettings.ACCESS_MODE_WEBVPN -> mode
+            else -> AppSettings.ACCESS_MODE_AUTO
+        }
+        prefs.edit().putString(KEY_NETWORK_ACCESS_MODE, normalized).apply()
+        _settings.value = read()
+    }
+
+    fun updateActiveJwBaseUrl(baseUrl: String) {
+        val normalized = baseUrl.trim().trimEnd('/').ifBlank { AppSettings.DIRECT_JW_BASE_URL }
+        prefs.edit().putString(KEY_ACTIVE_JW_BASE_URL, normalized).apply()
+        _settings.value = read()
+    }
+
     fun resetSyncMeta() {
         prefs.edit()
             .putLong(KEY_LAST_SYNC_TS, 0L)
@@ -374,5 +401,7 @@ class AppSettingsStore(context: Context) {
         private const val KEY_LAST_SYNC_TS = "last_sync_ts"
         private const val KEY_LAST_SYNC_STATUS = "last_sync_status"
         private const val KEY_LAST_CHANGE_SUMMARY = "last_change_summary"
+        private const val KEY_NETWORK_ACCESS_MODE = "network_access_mode"
+        private const val KEY_ACTIVE_JW_BASE_URL = "active_jw_base_url"
     }
 }

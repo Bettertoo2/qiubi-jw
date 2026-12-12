@@ -33,11 +33,20 @@ data class CasLoginFormState(
     val dllt: String,
     val pwdEncryptSalt: String,
     val needCaptcha: Boolean = false,
-    val alreadyAuthenticated: Boolean = false
+    val alreadyAuthenticated: Boolean = false,
+    val viaWebVpn: Boolean = false,
+    val loginPageUrl: String = GdouCasAuthClient.CAS_LOGIN_URL,
+    val casBaseUrl: String = GdouCasAuthClient.CAS_BASE_URL,
+    val resolvedJwBaseUrl: String = GdouCasAuthClient.JW_BASE_URL
 )
 
 sealed interface CasLoginResult {
-    data class Success(val finalUrl: String) : CasLoginResult
+    data class Success(
+        val finalUrl: String,
+        val viaWebVpn: Boolean = false,
+        val jwBaseUrl: String = GdouCasAuthClient.JW_BASE_URL
+    ) : CasLoginResult
+
     data class CaptchaRequired(
         val message: String,
         val captchaBytes: ByteArray,
@@ -46,19 +55,21 @@ sealed interface CasLoginResult {
 
     data class MfaRequired(
         val message: String,
-        val mfaUrl: String
+        val mfaUrl: String,
+        val viaWebVpn: Boolean = false
     ) : CasLoginResult
 
     data class Failure(
         val message: String,
-        val nextFormState: CasLoginFormState? = null
+        val nextFormState: CasLoginFormState? = null,
+        val isNetworkError: Boolean = false
     ) : CasLoginResult
 }
 
 /**
- * Handles Guangdong Ocean University (GDOU) Unified Identity Authentication (CAS) login
- * targeting:
- * https://authserver.gdou.edu.cn/authserver/login?service=https%3A%2F%2Fjw.gdou.edu.cn%2Fsso%2Fjziotlogin
+ * Handles Unified Identity Authentication (CAS) login via either:
+ * 1. Direct campus path: `https://authserver.gdou.edu.cn/authserver/login?service=...`
+ * 2. Official Wengine WebVPN off-campus channel: `https://webvpn.gdou.edu.cn/login?cas_login=true`
  */
 class GdouCasAuthClient(
     private val httpClient: OkHttpClient,
@@ -66,42 +77,94 @@ class GdouCasAuthClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun prepareLoginPage(): Result<CasLoginFormState> = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url(CAS_LOGIN_URL)
-                .get()
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                val finalUrl = response.request.url.toString()
-                val html = response.body?.string().orEmpty()
-                if (isAlreadyInJwSystem(finalUrl, html)) {
-                    return@runCatching CasLoginFormState(
-                        lt = "",
-                        execution = "",
-                        eventId = "submit",
-                        cllt = "userNameLogin",
-                        dllt = "generalLogin",
-                        pwdEncryptSalt = "",
-                        needCaptcha = false,
-                        alreadyAuthenticated = true
+    suspend fun prepareLoginPage(useWebVpn: Boolean = false): Result<CasLoginFormState> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val entryUrl = if (useWebVpn) {
+                    WengineWebVpnCodec.WEBVPN_CAS_ENTRY_URL
+                } else {
+                    CAS_LOGIN_URL
+                }
+                val request = Request.Builder()
+                    .url(entryUrl)
+                    .get()
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    val finalUrl = response.request.url.toString()
+                    val html = response.body?.string().orEmpty()
+                    if (isAlreadyInJwSystem(finalUrl, html)) {
+                        val jwBase = WengineWebVpnCodec.extractJwBaseUrl(finalUrl)
+                            ?: if (useWebVpn) WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE else JW_BASE_URL
+                        return@runCatching CasLoginFormState(
+                            lt = "",
+                            execution = "",
+                            eventId = "submit",
+                            cllt = "userNameLogin",
+                            dllt = "generalLogin",
+                            pwdEncryptSalt = "",
+                            needCaptcha = false,
+                            alreadyAuthenticated = true,
+                            viaWebVpn = useWebVpn || WengineWebVpnCodec.isWebVpnUrl(finalUrl),
+                            loginPageUrl = finalUrl,
+                            casBaseUrl = extractCasBaseUrl(finalUrl, useWebVpn),
+                            resolvedJwBaseUrl = jwBase
+                        )
+                    }
+                    // If WebVPN ticket is already authenticated, we land directly on the WebVPN portal
+                    if (useWebVpn && WengineWebVpnCodec.isWebVpnPortalUrl(finalUrl)) {
+                        val jwRes = enterJwViaWebVpnInternal()
+                        if (jwRes is CasLoginResult.Success) {
+                            return@runCatching CasLoginFormState(
+                                lt = "",
+                                execution = "",
+                                eventId = "submit",
+                                cllt = "userNameLogin",
+                                dllt = "generalLogin",
+                                pwdEncryptSalt = "",
+                                needCaptcha = false,
+                                alreadyAuthenticated = true,
+                                viaWebVpn = true,
+                                loginPageUrl = jwRes.finalUrl,
+                                casBaseUrl = WengineWebVpnCodec.PROXIED_CAS_BASE,
+                                resolvedJwBaseUrl = jwRes.jwBaseUrl
+                            )
+                        }
+                    }
+                    val parsed = parseCasForm(html)
+                    val resolvedViaWebVpn = useWebVpn || WengineWebVpnCodec.isWebVpnUrl(finalUrl)
+                    parsed.copy(
+                        viaWebVpn = resolvedViaWebVpn,
+                        loginPageUrl = finalUrl,
+                        casBaseUrl = extractCasBaseUrl(finalUrl, resolvedViaWebVpn),
+                        resolvedJwBaseUrl = if (resolvedViaWebVpn) {
+                            WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE
+                        } else {
+                            JW_BASE_URL
+                        }
                     )
                 }
-                parseCasForm(html)
             }
         }
-    }
 
-    suspend fun checkNeedCaptcha(username: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun checkNeedCaptcha(
+        username: String,
+        useWebVpn: Boolean = false,
+        casBaseUrlOverride: String? = null,
+        refererOverride: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
         if (username.isBlank()) return@withContext false
+        val casBase = casBaseUrlOverride?.takeIf { it.isNotBlank() }
+            ?: if (useWebVpn) WengineWebVpnCodec.PROXIED_CAS_BASE else CAS_BASE_URL
+        val referer = refererOverride?.takeIf { it.isNotBlank() }
+            ?: if (useWebVpn) WengineWebVpnCodec.PROXIED_CAS_LOGIN_URL else CAS_LOGIN_URL
         runCatching {
-            val url = "$CAS_CHECK_CAPTCHA_URL?username=${
+            val url = "$casBase/checkNeedCaptcha.htl?username=${
                 java.net.URLEncoder.encode(username.trim(), "UTF-8")
             }&_=${System.currentTimeMillis()}"
             val request = Request.Builder()
                 .url(url)
                 .header("X-Requested-With", "XMLHttpRequest")
-                .header("Referer", CAS_LOGIN_URL)
+                .header("Referer", referer)
                 .get()
                 .build()
             httpClient.newCall(request).execute().use { response ->
@@ -112,11 +175,19 @@ class GdouCasAuthClient(
         }.getOrDefault(false)
     }
 
-    suspend fun fetchCaptchaImage(): Result<ByteArray> = withContext(Dispatchers.IO) {
+    suspend fun fetchCaptchaImage(
+        useWebVpn: Boolean = false,
+        casBaseUrlOverride: String? = null,
+        refererOverride: String? = null
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val casBase = casBaseUrlOverride?.takeIf { it.isNotBlank() }
+            ?: if (useWebVpn) WengineWebVpnCodec.PROXIED_CAS_BASE else CAS_BASE_URL
+        val referer = refererOverride?.takeIf { it.isNotBlank() }
+            ?: if (useWebVpn) WengineWebVpnCodec.PROXIED_CAS_LOGIN_URL else CAS_LOGIN_URL
         runCatching {
             val request = Request.Builder()
-                .url("$CAS_CAPTCHA_IMG_URL?${System.currentTimeMillis()}")
-                .header("Referer", CAS_LOGIN_URL)
+                .url("$casBase/getCaptcha.htl?${System.currentTimeMillis()}")
+                .header("Referer", referer)
                 .get()
                 .build()
             httpClient.newCall(request).execute().use { response ->
@@ -144,16 +215,24 @@ class GdouCasAuthClient(
             } else {
                 ssoUrl
             }
+            val referer = if (WengineWebVpnCodec.isWebVpnUrl(normalizedUrl)) {
+                WengineWebVpnCodec.WEBVPN_BASE_URL + "/"
+            } else {
+                CAS_LOGIN_URL
+            }
             val request = Request.Builder()
                 .url(normalizedUrl)
-                .header("Referer", CAS_LOGIN_URL)
+                .header("Referer", referer)
                 .get()
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 val finalUrl = response.request.url.toString()
                 val body = response.body?.string().orEmpty()
                 runCatching {
-                    Log.d("GdouAuth", "SSO ticket exchange -> code=${response.code} finalUrl=$finalUrl inJw=${isAlreadyInJwSystem(finalUrl, body)}")
+                    Log.d(
+                        "GdouAuth",
+                        "SSO ticket exchange -> code=${response.code} finalUrl=$finalUrl inJw=${isAlreadyInJwSystem(finalUrl, body)}"
+                    )
                 }
                 finalUrl
             }
@@ -161,9 +240,88 @@ class GdouCasAuthClient(
     }
 
     /**
-     * Best-effort, cancellable server-side CAS & JW logout so old TGT/JSESSIONID tickets are
-     * invalidated. Uses an immutable [cookieSnapshot] and a read-only CookieJar view so logout
-     * redirects can never read or mutate the live [cookieJar]. Never throws.
+     * Once WebVPN (`wengine_vpn_ticket`) is authenticated, triggers JW SSO through WebVPN
+     * (trying `/https/<enc(jw)>` first with automatic `/http/<enc(jw)>` fallback) so Wengine
+     * negotiates the CAS service ticket and binds JW `JSESSIONID` on the server side.
+     */
+    suspend fun enterJwViaWebVpn(): CasLoginResult = withContext(Dispatchers.IO) {
+        enterJwViaWebVpnInternal()
+    }
+
+    private fun enterJwViaWebVpnInternal(): CasLoginResult {
+        val candidates = listOf(
+            WengineWebVpnCodec.PROXIED_JW_HTTPS_SSO_URL,
+            WengineWebVpnCodec.PROXIED_JW_HTTP_SSO_URL
+        )
+        var lastErrorMsg = "通过校外 WebVPN 进入教务系统失败"
+        var lastWasNetworkError = false
+
+        for (ssoUrl in candidates) {
+            try {
+                val req = Request.Builder()
+                    .url(ssoUrl)
+                    .header("Referer", WengineWebVpnCodec.WEBVPN_BASE_URL + "/")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    val body = resp.body?.string().orEmpty()
+                    runCatching {
+                        Log.d(
+                            "GdouAuth",
+                            "WebVPN JW SSO $ssoUrl -> code=${resp.code} finalUrl=$finalUrl inJw=${isAlreadyInJwSystem(finalUrl, body)}"
+                        )
+                    }
+                    if (isAlreadyInJwSystem(finalUrl, body)) {
+                        val jwBase = WengineWebVpnCodec.extractJwBaseUrl(finalUrl)
+                            ?: WengineWebVpnCodec.extractJwBaseUrl(ssoUrl)
+                            ?: WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE
+                        return CasLoginResult.Success(
+                            finalUrl = finalUrl,
+                            viaWebVpn = true,
+                            jwBaseUrl = jwBase
+                        )
+                    }
+                    if (isMfaChallengePage(finalUrl, body)) {
+                        return CasLoginResult.MfaRequired(
+                            message = "统一身份认证要求完成多因子/二次认证，正在为您打开校外 WebVPN 网页认证",
+                            mfaUrl = finalUrl,
+                            viaWebVpn = true
+                        )
+                    }
+                    if (WengineWebVpnCodec.isWebVpnLoginUrl(finalUrl)) {
+                        lastErrorMsg = "校外 WebVPN 会话未激活或已过期，请重新登录"
+                        lastWasNetworkError = false
+                    } else if (resp.code >= 500) {
+                        lastErrorMsg = "校外 WebVPN 转发教务系统异常 (HTTP ${resp.code})"
+                        lastWasNetworkError = true
+                    } else {
+                        lastErrorMsg = extractCasErrorMessage(body).ifBlank {
+                            "通过校外 WebVPN 进入教务系统失败 (HTTP ${resp.code})"
+                        }
+                        lastWasNetworkError = false
+                    }
+                }
+            } catch (e: IOException) {
+                val target = GdouHttpClientFactory.lastTargetHint()
+                val targetSuffix = if (target.isNotBlank()) " @ $target" else ""
+                lastErrorMsg = "校外 WebVPN 连接失败：${e.message ?: "请检查网络"}（${e.javaClass.simpleName}$targetSuffix）"
+                lastWasNetworkError = true
+            } catch (e: Exception) {
+                lastErrorMsg = "通过校外 WebVPN 进入教务系统失败：${e.message ?: "未知异常"}"
+                lastWasNetworkError = false
+            }
+        }
+        return CasLoginResult.Failure(
+            message = lastErrorMsg,
+            isNetworkError = lastWasNetworkError
+        )
+    }
+
+    /**
+     * Best-effort, cancellable server-side CAS, JW & WebVPN logout so old tickets are invalidated.
+     * Uses an immutable [cookieSnapshot] and a read-only CookieJar view so logout redirects can
+     * never read or mutate the live [cookieJar]. Never throws.
      */
     suspend fun serverLogout(cookieSnapshot: List<Cookie> = cookieJar.snapshotAll()) = withContext(Dispatchers.IO) {
         if (cookieSnapshot.isEmpty()) return@withContext
@@ -179,8 +337,21 @@ class GdouCasAuthClient(
             .callTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
 
+        val hasWebVpnCookie = cookieSnapshot.any {
+            it.domain.equals(WengineWebVpnCodec.WEBVPN_HOST, ignoreCase = true) ||
+                it.domain.endsWith(".${WengineWebVpnCodec.WEBVPN_HOST}", ignoreCase = true)
+        }
+        val urls = buildList {
+            if (hasWebVpnCookie) {
+                add(WengineWebVpnCodec.PROXIED_JW_LOGOUT_URL)
+                add(WengineWebVpnCodec.WEBVPN_LOGOUT_URL)
+            }
+            add(JW_LOGOUT_URL)
+            add(CAS_LOGOUT_URL)
+        }
+
         coroutineScope {
-            listOf(JW_LOGOUT_URL, CAS_LOGOUT_URL).map { url ->
+            urls.map { url ->
                 async {
                     runCatching {
                         val call = logoutClient.newCall(Request.Builder().url(url).get().build())
@@ -208,18 +379,21 @@ class GdouCasAuthClient(
         password: String,
         captcha: String = "",
         existingForm: CasLoginFormState? = null,
-        clearOldCookies: Boolean = false
+        clearOldCookies: Boolean = false,
+        useWebVpn: Boolean = existingForm?.viaWebVpn ?: false
     ): CasLoginResult = withContext(Dispatchers.IO) {
         val trimmedUser = username.trim()
         if (trimmedUser.isEmpty() || password.isEmpty()) {
             return@withContext CasLoginResult.Failure("请输入学号和密码")
         }
 
+        val expectedHost = if (useWebVpn) WengineWebVpnCodec.WEBVPN_HOST else "authserver.gdou.edu.cn"
         val canReuseExistingForm = existingForm != null &&
             !clearOldCookies &&
+            existingForm.viaWebVpn == useWebVpn &&
             existingForm.execution.isNotBlank() &&
             existingForm.pwdEncryptSalt.isNotBlank() &&
-            cookieJar.hasCookieForHost("authserver.gdou.edu.cn")
+            cookieJar.hasCookieForHost(expectedHost)
 
         if (clearOldCookies || !canReuseExistingForm) {
             // Preserve MULTIFACTOR_BROWSER_FINGERPRINT so trusted devices don't keep re-triggering MFA
@@ -229,23 +403,52 @@ class GdouCasAuthClient(
         val formState = if (canReuseExistingForm) {
             existingForm
         } else {
-            prepareLoginPage().getOrElse { err ->
-                return@withContext CasLoginResult.Failure("无法连接统一身份认证平台：${err.message ?: "网络异常"}")
+            prepareLoginPage(useWebVpn = useWebVpn).getOrElse { err ->
+                val isNetErr = err is IOException
+                val channelLabel = if (useWebVpn) "校外 WebVPN 认证平台" else "统一身份认证平台"
+                return@withContext CasLoginResult.Failure(
+                    message = "无法连接$channelLabel：${err.message ?: "网络异常"}",
+                    isNetworkError = isNetErr
+                )
             }
         }
 
         if (formState.alreadyAuthenticated) {
-            return@withContext CasLoginResult.Success(JW_HOME_URL)
+            val jwBase = formState.resolvedJwBaseUrl.ifBlank {
+                if (formState.viaWebVpn) WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE else JW_BASE_URL
+            }
+            return@withContext CasLoginResult.Success(
+                finalUrl = if (formState.viaWebVpn) "$jwBase/xtgl/index_initMenu.html" else JW_HOME_URL,
+                viaWebVpn = formState.viaWebVpn,
+                jwBaseUrl = jwBase
+            )
         }
 
         if (formState.execution.isBlank() || formState.pwdEncryptSalt.isBlank()) {
             return@withContext CasLoginResult.Failure("认证页面初始化异常，请重试或改用网页认证登录")
         }
 
+        val activeWebVpn = formState.viaWebVpn || useWebVpn
+        val loginPostUrl = formState.loginPageUrl.ifBlank {
+            if (activeWebVpn) WengineWebVpnCodec.PROXIED_CAS_LOGIN_URL else CAS_LOGIN_URL
+        }
+        val casBase = formState.casBaseUrl.ifBlank {
+            if (activeWebVpn) WengineWebVpnCodec.PROXIED_CAS_BASE else CAS_BASE_URL
+        }
+
         if (captcha.isBlank()) {
-            val needCaptcha = formState.needCaptcha || checkNeedCaptcha(trimmedUser)
+            val needCaptcha = formState.needCaptcha || checkNeedCaptcha(
+                username = trimmedUser,
+                useWebVpn = activeWebVpn,
+                casBaseUrlOverride = casBase,
+                refererOverride = loginPostUrl
+            )
             if (needCaptcha) {
-                val captchaBytes = fetchCaptchaImage().getOrNull() ?: ByteArray(0)
+                val captchaBytes = fetchCaptchaImage(
+                    useWebVpn = activeWebVpn,
+                    casBaseUrlOverride = casBase,
+                    refererOverride = loginPostUrl
+                ).getOrNull() ?: ByteArray(0)
                 return@withContext CasLoginResult.CaptchaRequired(
                     message = "教务系统要求输入图形验证码",
                     captchaBytes = captchaBytes,
@@ -273,20 +476,25 @@ class GdouCasAuthClient(
         runCatching {
             Log.d(
                 "GdouAuth",
-                "POST login cllt=userNameLogin dllt=${formState.dllt} exec=${formState.execution} hasSalt=${formState.pwdEncryptSalt.isNotBlank()} captchaLen=${captcha.trim().length}"
+                "POST login viaWebVpn=$activeWebVpn url=$loginPostUrl cllt=userNameLogin dllt=${formState.dllt} exec=${formState.execution} hasSalt=${formState.pwdEncryptSalt.isNotBlank()} captchaLen=${captcha.trim().length}"
             )
         }
 
+        val originHeader = if (activeWebVpn) {
+            WengineWebVpnCodec.WEBVPN_BASE_URL
+        } else {
+            "https://authserver.gdou.edu.cn"
+        }
+
         val postRequest = Request.Builder()
-            .url(CAS_LOGIN_URL)
-            .header("Referer", CAS_LOGIN_URL)
-            .header("Origin", "https://authserver.gdou.edu.cn")
+            .url(loginPostUrl)
+            .header("Referer", loginPostUrl)
+            .header("Origin", originHeader)
             .post(formBody)
             .build()
 
-        // Do NOT auto-follow redirects on the POST so a transient drop on jw.gdou.edu.cn
-        // never replays the consumed CAS `execution` form — instead hand the 302 Location
-        // to our idempotent GET redirect/SSO ticket exchange.
+        // Do NOT auto-follow redirects on the POST so a transient drop never replays the consumed
+        // CAS `execution` form — instead hand the 302 Location to an idempotent GET follow-up.
         val noRedirectClient = httpClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -295,7 +503,7 @@ class GdouCasAuthClient(
         try {
             var redirectLocation: String? = null
             var initialCode = 0
-            var initialFinalUrl = CAS_LOGIN_URL
+            var initialFinalUrl = loginPostUrl
             var initialBody = ""
 
             noRedirectClient.newCall(postRequest).execute().use { response ->
@@ -318,13 +526,14 @@ class GdouCasAuthClient(
                 }
                 if (isMfaChallengePage(targetUrl, "")) {
                     return@withContext CasLoginResult.MfaRequired(
-                        message = "学校统一身份认证要求完成多因子/二次认证，正在为您打开网页认证页面",
-                        mfaUrl = targetUrl
+                        message = "统一身份认证要求完成多因子/二次认证，正在为您打开网页认证页面",
+                        mfaUrl = targetUrl,
+                        viaWebVpn = activeWebVpn
                     )
                 }
                 val followReq = Request.Builder()
                     .url(targetUrl)
-                    .header("Referer", CAS_LOGIN_URL)
+                    .header("Referer", loginPostUrl)
                     .get()
                     .build()
                 httpClient.newCall(followReq).execute().use { followResp ->
@@ -335,37 +544,62 @@ class GdouCasAuthClient(
             }
 
             runCatching {
-                Log.d("GdouAuth", "POST login resolved code=$initialCode finalUrl=$initialFinalUrl")
+                Log.d("GdouAuth", "POST login resolved viaWebVpn=$activeWebVpn code=$initialCode finalUrl=$initialFinalUrl")
             }
 
             if (isAlreadyInJwSystem(initialFinalUrl, initialBody)) {
-                return@withContext CasLoginResult.Success(initialFinalUrl)
-            }
-
-            // Detect GDOU Multi-Factor Authentication (reAuthCheck / multifactor / mfa)
-            if (isMfaChallengePage(initialFinalUrl, initialBody)) {
-                return@withContext CasLoginResult.MfaRequired(
-                    message = "学校统一身份认证要求完成多因子/二次认证，正在为您打开网页认证页面",
-                    mfaUrl = initialFinalUrl
+                val jwBase = WengineWebVpnCodec.extractJwBaseUrl(initialFinalUrl)
+                    ?: if (activeWebVpn) WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE else JW_BASE_URL
+                return@withContext CasLoginResult.Success(
+                    finalUrl = initialFinalUrl,
+                    viaWebVpn = activeWebVpn || WengineWebVpnCodec.isWebVpnUrl(initialFinalUrl),
+                    jwBaseUrl = jwBase
                 )
             }
 
-            // Sometimes CAS authenticates TGT and lands on authserver portal; trigger jziotlogin SSO explicitly
-            if (initialFinalUrl.contains("authserver.gdou.edu.cn") &&
-                !initialFinalUrl.contains("/authserver/login")
-            ) {
-                val ssoRequest = Request.Builder().url(JW_SSO_URL).get().build()
-                httpClient.newCall(ssoRequest).execute().use { ssoResp ->
-                    val ssoFinal = ssoResp.request.url.toString()
-                    val ssoBody = ssoResp.body?.string().orEmpty()
-                    if (isAlreadyInJwSystem(ssoFinal, ssoBody)) {
-                        return@withContext CasLoginResult.Success(ssoFinal)
-                    }
-                    if (isMfaChallengePage(ssoFinal, ssoBody)) {
-                        return@withContext CasLoginResult.MfaRequired(
-                            message = "学校统一身份认证要求完成多因子/二次认证，正在为您打开网页认证页面",
-                            mfaUrl = ssoFinal
-                        )
+            // Detect Multi-Factor Authentication (reAuthCheck / multifactor / mfa)
+            if (isMfaChallengePage(initialFinalUrl, initialBody)) {
+                return@withContext CasLoginResult.MfaRequired(
+                    message = "统一身份认证要求完成多因子/二次认证，正在为您打开网页认证页面",
+                    mfaUrl = initialFinalUrl,
+                    viaWebVpn = activeWebVpn || WengineWebVpnCodec.isWebVpnUrl(initialFinalUrl)
+                )
+            }
+
+            if (activeWebVpn) {
+                // After WebVPN CAS ticket exchange (`/login?cas_login=true&ticket=ST-...`),
+                // Wengine redirects to the WebVPN portal (`https://webvpn.gdou.edu.cn/`).
+                // Now trigger proxied JW SSO using the active `wengine_vpn_ticket` + CAS `CASTGC`!
+                val landedOnPortal = WengineWebVpnCodec.isWebVpnPortalUrl(initialFinalUrl)
+                val landedOnAuthedCas = WengineWebVpnCodec.isProxiedAuthServerUrl(initialFinalUrl) &&
+                    !initialFinalUrl.contains("/authserver/login", ignoreCase = true) &&
+                    !initialBody.contains("pwdEncryptSalt")
+                if (landedOnPortal || landedOnAuthedCas) {
+                    return@withContext enterJwViaWebVpnInternal()
+                }
+            } else {
+                // Direct path: sometimes CAS authenticates TGT and lands on authserver portal; trigger jziotlogin SSO explicitly
+                if (initialFinalUrl.contains("authserver.gdou.edu.cn") &&
+                    !initialFinalUrl.contains("/authserver/login")
+                ) {
+                    val ssoRequest = Request.Builder().url(JW_SSO_URL).get().build()
+                    httpClient.newCall(ssoRequest).execute().use { ssoResp ->
+                        val ssoFinal = ssoResp.request.url.toString()
+                        val ssoBody = ssoResp.body?.string().orEmpty()
+                        if (isAlreadyInJwSystem(ssoFinal, ssoBody)) {
+                            return@withContext CasLoginResult.Success(
+                                finalUrl = ssoFinal,
+                                viaWebVpn = false,
+                                jwBaseUrl = JW_BASE_URL
+                            )
+                        }
+                        if (isMfaChallengePage(ssoFinal, ssoBody)) {
+                            return@withContext CasLoginResult.MfaRequired(
+                                message = "统一身份认证要求完成多因子/二次认证，正在为您打开网页认证页面",
+                                mfaUrl = ssoFinal,
+                                viaWebVpn = false
+                            )
+                        }
                     }
                 }
             }
@@ -373,13 +607,29 @@ class GdouCasAuthClient(
             val errorMessage = extractCasErrorMessage(initialBody).ifBlank {
                 "登录失败（HTTP $initialCode），请核对学号、密码或验证码"
             }
-            val refreshedForm = runCatching { parseCasForm(initialBody) }.getOrNull()
+            val refreshedForm = runCatching {
+                parseCasForm(initialBody).copy(
+                    viaWebVpn = activeWebVpn,
+                    loginPageUrl = loginPostUrl,
+                    casBaseUrl = casBase,
+                    resolvedJwBaseUrl = if (activeWebVpn) WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE else JW_BASE_URL
+                )
+            }.getOrNull()
             val nowNeedsCaptcha = (refreshedForm?.needCaptcha == true) ||
                 errorMessage.contains("验证码") ||
-                checkNeedCaptcha(trimmedUser)
+                checkNeedCaptcha(
+                    username = trimmedUser,
+                    useWebVpn = activeWebVpn,
+                    casBaseUrlOverride = casBase,
+                    refererOverride = loginPostUrl
+                )
 
             if (nowNeedsCaptcha && refreshedForm != null) {
-                val captchaBytes = fetchCaptchaImage().getOrNull() ?: ByteArray(0)
+                val captchaBytes = fetchCaptchaImage(
+                    useWebVpn = activeWebVpn,
+                    casBaseUrlOverride = casBase,
+                    refererOverride = loginPostUrl
+                ).getOrNull() ?: ByteArray(0)
                 CasLoginResult.CaptchaRequired(
                     message = errorMessage,
                     captchaBytes = captchaBytes,
@@ -388,13 +638,24 @@ class GdouCasAuthClient(
             } else {
                 CasLoginResult.Failure(
                     message = errorMessage,
-                    nextFormState = refreshedForm
+                    nextFormState = refreshedForm,
+                    isNetworkError = false
                 )
             }
+        } catch (e: IOException) {
+            val target = GdouHttpClientFactory.lastTargetHint()
+            val targetSuffix = if (target.isNotBlank()) " @ $target" else ""
+            CasLoginResult.Failure(
+                message = "登录请求失败：${e.message ?: "请检查网络连接"}（${e.javaClass.simpleName}$targetSuffix）",
+                isNetworkError = true
+            )
         } catch (e: Exception) {
             val target = GdouHttpClientFactory.lastTargetHint()
             val targetSuffix = if (target.isNotBlank()) " @ $target" else ""
-            CasLoginResult.Failure("登录请求失败：${e.message ?: "请检查网络连接"}（${e.javaClass.simpleName}$targetSuffix）")
+            CasLoginResult.Failure(
+                message = "登录请求失败：${e.message ?: "请检查网络连接"}（${e.javaClass.simpleName}$targetSuffix）",
+                isNetworkError = false
+            )
         }
     }
 
@@ -415,11 +676,21 @@ class GdouCasAuthClient(
         const val JW_SSO_URL = "https://jw.gdou.edu.cn/sso/jziotlogin"
         const val JW_HOME_URL = "https://jw.gdou.edu.cn/xtgl/index_initMenu.html"
         const val JW_LOGOUT_URL = "https://jw.gdou.edu.cn/logout"
+        const val CAS_BASE_URL = "https://authserver.gdou.edu.cn/authserver"
         const val CAS_LOGIN_URL =
             "https://authserver.gdou.edu.cn/authserver/login?service=https%3A%2F%2Fjw.gdou.edu.cn%2Fsso%2Fjziotlogin"
         const val CAS_LOGOUT_URL = "https://authserver.gdou.edu.cn/authserver/logout"
         const val CAS_CHECK_CAPTCHA_URL = "https://authserver.gdou.edu.cn/authserver/checkNeedCaptcha.htl"
         const val CAS_CAPTCHA_IMG_URL = "https://authserver.gdou.edu.cn/authserver/getCaptcha.htl"
+
+        internal fun extractCasBaseUrl(loginPageUrl: String, viaWebVpn: Boolean): String {
+            val clean = loginPageUrl.substringBefore("?").substringBefore("#").trimEnd('/')
+            val idx = clean.indexOf("/authserver", ignoreCase = true)
+            if (idx > 0) {
+                return clean.substring(0, idx + "/authserver".length)
+            }
+            return if (viaWebVpn) WengineWebVpnCodec.PROXIED_CAS_BASE else CAS_BASE_URL
+        }
 
         internal fun isMfaChallengePage(finalUrl: String, html: String): Boolean {
             val urlLower = finalUrl.lowercase()
@@ -437,7 +708,14 @@ class GdouCasAuthClient(
 
         internal fun isAlreadyInJwSystem(finalUrl: String, html: String): Boolean {
             val lower = finalUrl.lowercase()
-            val isJwContentUrl = (lower.startsWith("https://jw.gdou.edu.cn") || lower.startsWith("http://jw.gdou.edu.cn")) &&
+            if (WengineWebVpnCodec.isWebVpnLoginUrl(finalUrl) ||
+                WengineWebVpnCodec.isWebVpnPortalUrl(finalUrl) ||
+                WengineWebVpnCodec.isAnyAuthServerUrl(finalUrl)
+            ) {
+                return false
+            }
+            val isJwHost = WengineWebVpnCodec.isAnyJwUrl(finalUrl)
+            val isJwContentUrl = isJwHost &&
                 !lower.contains("login_slogin") &&
                 !lower.contains("login_") &&
                 !lower.contains("/sso/") &&

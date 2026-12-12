@@ -31,11 +31,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -69,7 +71,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cn.gdou.edu.timetable.data.local.AppSettings
 import cn.gdou.edu.timetable.ui.LoginUiState
 import cn.gdou.edu.timetable.ui.theme.LocalIsDarkTheme
 import cn.gdou.edu.timetable.ui.theme.LocalThemeSeedColor
@@ -78,6 +82,8 @@ import cn.gdou.edu.timetable.ui.theme.themeHeroGradientColors
 @Composable
 fun LoginScreen(
     state: LoginUiState,
+    networkAccessMode: String = AppSettings.ACCESS_MODE_AUTO,
+    onSelectNetworkAccessMode: (String) -> Unit = {},
     onUsernameChange: (String) -> Unit,
     onUsernameFocusLost: () -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -165,6 +171,85 @@ fun LoginScreen(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+
+                // Access Channel Selector: Auto / Direct / Off-Campus WebVPN
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val options = listOf(
+                                Triple(AppSettings.ACCESS_MODE_AUTO, "智能切换", null),
+                                Triple(AppSettings.ACCESS_MODE_DIRECT, "校园直连", Icons.Outlined.Wifi),
+                                Triple(AppSettings.ACCESS_MODE_WEBVPN, "校外 WebVPN", Icons.Outlined.Public)
+                            )
+                            options.forEach { (modeKey, label, icon) ->
+                                val selected = networkAccessMode == modeKey
+                                Surface(
+                                    onClick = { if (!state.isLoading) onSelectNetworkAccessMode(modeKey) },
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (icon != null) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = when (networkAccessMode) {
+                            AppSettings.ACCESS_MODE_DIRECT -> "仅直连校内教务服务器，适合校园网 Wi-Fi 环境"
+                            AppSettings.ACCESS_MODE_WEBVPN -> "全程走校外 WebVPN 通道，适合手机 5G 流量与校外网络"
+                            else -> "校园 Wi-Fi 优先直连，手机流量或校外网络自动切换 WebVPN"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 OutlinedTextField(
                     value = state.username,
@@ -334,7 +419,14 @@ fun LoginScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text("正在登录并同步教务数据...")
                     } else {
-                        Text("登录教务系统", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (networkAccessMode == AppSettings.ACCESS_MODE_WEBVPN) {
+                                "通过校外 WebVPN 登录"
+                            } else {
+                                "登录教务系统"
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 
@@ -352,7 +444,14 @@ fun LoginScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("网页认证登录（扫码 / 多因子）", maxLines = 1)
+                    Text(
+                        text = if (networkAccessMode == AppSettings.ACCESS_MODE_WEBVPN) {
+                            "校外 WebVPN 网页登录（扫码 / 多因子）"
+                        } else {
+                            "网页认证登录（扫码 / 多因子）"
+                        },
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -372,7 +471,7 @@ fun LoginScreen(
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = "直连教务认证系统，密码与数据通过 Android Keystore 加密仅存本机。",
+                text = "直连官方认证与校外 WebVPN 通道，密码与数据通过 Android Keystore 加密仅存本机。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

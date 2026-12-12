@@ -34,10 +34,12 @@ class GdouJwApiService(
         requestedXnm: String,
         requestedXqm: String,
         fallbackStudentId: String,
-        autoDetectCurrentTerm: Boolean
+        autoDetectCurrentTerm: Boolean,
+        baseUrl: String = BASE_URL
     ): RemoteStudentBundle = withContext(Dispatchers.IO) {
+        val root = baseUrl.trim().trimEnd('/').ifBlank { BASE_URL }
         // 1. Verify active session & discover default term/options via timetable index page
-        val termIndexHtml = getText("$BASE_URL/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default")
+        val termIndexHtml = getText(root, "$root/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default")
         val termMeta = GdouParsers.parseTermOptionsHtml(termIndexHtml)
 
         val effectiveXnm = if (autoDetectCurrentTerm && !termMeta.defaultXnm.isNullOrBlank()) {
@@ -53,9 +55,10 @@ class GdouJwApiService(
 
         // 2. Fetch Timetable (primary + fallback Zhengfang V9 endpoints)
         val timetableJson = fetchFirstValidJson(
+            baseUrl = root,
             endpoints = listOf(
-                "$BASE_URL/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151",
-                "$BASE_URL/kbcx/xskbcx_cxXsKb.html?gnmkdm=N2151"
+                "$root/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151",
+                "$root/kbcx/xskbcx_cxXsKb.html?gnmkdm=N2151"
             ),
             formParams = mapOf(
                 "xnm" to effectiveXnm,
@@ -72,9 +75,10 @@ class GdouJwApiService(
 
         // 3. Fetch Exam Schedule for selected semester
         val examsJson = fetchFirstValidJson(
+            baseUrl = root,
             endpoints = listOf(
-                "$BASE_URL/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105",
-                "$BASE_URL/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105&su=$fallbackStudentId"
+                "$root/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105",
+                "$root/kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=N358105&su=$fallbackStudentId"
             ),
             formParams = mapOf(
                 "xnm" to effectiveXnm,
@@ -101,10 +105,11 @@ class GdouJwApiService(
 
         // 4. Fetch ALL Grades (empty xnm/xqm returns full academic history for accurate cumulative GPA)
         val gradesJson = fetchFirstValidJson(
+            baseUrl = root,
             endpoints = listOf(
-                "$BASE_URL/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005",
-                "$BASE_URL/cjcx/cjcx_cxDgXscj.html?doType=query&gnmkdm=N305005",
-                "$BASE_URL/cjcx/cjcx_cxXsKccjList.html?doType=query&gnmkdm=N305007"
+                "$root/cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=N305005",
+                "$root/cjcx/cjcx_cxDgXscj.html?doType=query&gnmkdm=N305005",
+                "$root/cjcx/cjcx_cxXsKccjList.html?doType=query&gnmkdm=N305007"
             ),
             formParams = mapOf(
                 "xnm" to "",
@@ -126,15 +131,15 @@ class GdouJwApiService(
 
         // 5. Fetch detailed Student Profile & optional official GPA page (best-effort)
         val profileHtml = runCatching {
-            getText("$BASE_URL/xsxxxggl/xsgrxxwh_cxXsgrxx.html?gnmkdm=N100801&layout=default")
+            getText(root, "$root/xsxxxggl/xsgrxxwh_cxXsgrxx.html?gnmkdm=N100801&layout=default")
         }.getOrElse {
             runCatching {
-                getText("$BASE_URL/xtgl/index_cxYhxxIndex.html?xt=jw&localeKey=zh_CN")
+                getText(root, "$root/xtgl/index_cxYhxxIndex.html?xt=jw&localeKey=zh_CN")
             }.getOrDefault("")
         }
 
         val officialStats = runCatching {
-            val xyHtml = getText("$BASE_URL/xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm=N105515&layout=default")
+            val xyHtml = getText(root, "$root/xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm=N105515&layout=default")
             GdouParsers.parseOfficialGpaHtml(xyHtml)
         }.getOrNull()
 
@@ -172,15 +177,17 @@ class GdouJwApiService(
      */
     suspend fun fetchGradeBreakdown(
         grade: GradeEntity,
-        fallbackStudentId: String
+        fallbackStudentId: String,
+        baseUrl: String = BASE_URL
     ): List<GradeScoreComponent> = withContext(Dispatchers.IO) {
+        val root = baseUrl.trim().trimEnd('/').ifBlank { BASE_URL }
         val ts = System.currentTimeMillis()
         val suParam = if (fallbackStudentId.isNotBlank()) "&su=$fallbackStudentId" else ""
         val effectiveXhId = grade.xhId.ifBlank { fallbackStudentId }
 
         val endpoints = listOf(
-            "$BASE_URL/cjcx/cjcx_cxCjxqGjh.html?time=$ts&gnmkdm=N305005$suParam",
-            "$BASE_URL/cjcx/cjcx_cxCjxq.html?time=$ts&gnmkdm=N305005$suParam"
+            "$root/cjcx/cjcx_cxCjxqGjh.html?time=$ts&gnmkdm=N305005$suParam",
+            "$root/cjcx/cjcx_cxCjxq.html?time=$ts&gnmkdm=N305005$suParam"
         )
 
         val formParams = mapOf(
@@ -204,7 +211,7 @@ class GdouJwApiService(
                 .url(url)
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header("Accept", "text/html, application/json, text/javascript, */*; q=0.01")
-                .header("Referer", "$BASE_URL/cjcx/cjcx_cxDgXscj.html?gnmkdm=N305005&layout=default")
+                .header("Referer", "$root/cjcx/cjcx_cxDgXscj.html?gnmkdm=N305005&layout=default")
                 .post(formBuilder.build())
                 .build()
 
@@ -245,10 +252,10 @@ class GdouJwApiService(
         emptyList()
     }
 
-    private fun getText(url: String): String {
+    private fun getText(baseUrl: String, url: String): String {
         val req = Request.Builder()
             .url(url)
-            .header("Referer", "$BASE_URL/xtgl/index_initMenu.html")
+            .header("Referer", "$baseUrl/xtgl/index_initMenu.html")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->
@@ -260,6 +267,7 @@ class GdouJwApiService(
     }
 
     private fun fetchFirstValidJson(
+        baseUrl: String,
         endpoints: List<String>,
         formParams: Map<String, String>
     ): String? {
@@ -272,7 +280,7 @@ class GdouJwApiService(
                 .url(url)
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header("Accept", "application/json, text/javascript, */*; q=0.01")
-                .header("Referer", "$BASE_URL/xtgl/index_initMenu.html")
+                .header("Referer", "$baseUrl/xtgl/index_initMenu.html")
                 .post(formBuilder.build())
                 .build()
 
@@ -300,8 +308,11 @@ class GdouJwApiService(
         if (statusCode == 401 ||
             finalUrl.contains("login_slogin.html") ||
             finalUrl.contains("authserver.gdou.edu.cn") ||
+            WengineWebVpnCodec.isWebVpnLoginUrl(finalUrl) ||
+            WengineWebVpnCodec.isProxiedAuthServerUrl(finalUrl) ||
             body.contains("pwdEncryptSalt") ||
-            body.contains("用户登录") && body.contains("login_slogin")
+            (body.contains("用户登录") && body.contains("login_slogin")) ||
+            (body.contains("cas_login") && body.contains("wengine"))
         ) {
             throw SessionExpiredException("教务系统会话已过期，正在尝试重新认证")
         }

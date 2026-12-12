@@ -120,6 +120,7 @@ fun GdouAppRoot(
     if (loginState.showWebLogin) {
         WebLoginScreen(
             initialUrl = loginState.webLoginUrl,
+            isWebVpnMode = loginState.webLoginUseWebVpn,
             seedCookies = loginState.webLoginSeedCookies,
             onBack = viewModel::closeWebLogin,
             onLoginCaptured = viewModel::onWebViewLoginSucceeded
@@ -134,6 +135,8 @@ fun GdouAppRoot(
             Box(modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
                 LoginScreen(
                     state = loginState,
+                    networkAccessMode = settings.networkAccessMode,
+                    onSelectNetworkAccessMode = viewModel::setNetworkAccessMode,
                     onUsernameChange = viewModel::onUsernameChanged,
                     onUsernameFocusLost = viewModel::checkCaptchaForCurrentUsername,
                     onPasswordChange = viewModel::onPasswordChanged,
@@ -235,6 +238,7 @@ fun GdouAppRoot(
                     appUpdateState = appUpdateState,
                     bottomBarPadding = measuredBarHeightDp,
                     onManualRefresh = viewModel::manualRefresh,
+                    onSetNetworkAccessMode = viewModel::setNetworkAccessMode,
                     onSetAutoRefresh = viewModel::setAutoRefreshEnabled,
                     onSetIntervalMinutes = viewModel::setRefreshIntervalMinutes,
                     onSetRefreshOnStart = viewModel::setRefreshOnAppStart,

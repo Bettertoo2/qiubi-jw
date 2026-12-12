@@ -23,6 +23,7 @@ import cn.gdou.edu.timetable.data.remote.GdouCasAuthClient
 import cn.gdou.edu.timetable.data.remote.GdouParsers
 import cn.gdou.edu.timetable.data.remote.GradeScoreComponent
 import cn.gdou.edu.timetable.data.remote.SessionExpiredException
+import cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec
 import cn.gdou.edu.timetable.data.repository.RefreshOutcome
 import cn.gdou.edu.timetable.ui.exams.CustomExamDraft
 import cn.gdou.edu.timetable.ui.login.WebViewCapturedCookies
@@ -56,6 +57,7 @@ data class LoginUiState(
     val formState: CasLoginFormState? = null,
     val showWebLogin: Boolean = false,
     val webLoginUrl: String = GdouCasAuthClient.CAS_LOGIN_URL,
+    val webLoginUseWebVpn: Boolean = false,
     val webLoginSeedCookies: List<Pair<String, String>> = emptyList()
 )
 
@@ -183,12 +185,42 @@ class MainViewModel(
         _loginUiState.update { it.copy(rememberPassword = remember) }
     }
 
-    fun openWebLogin(url: String = GdouCasAuthClient.CAS_LOGIN_URL) {
+    fun setNetworkAccessMode(mode: String) {
+        settingsStore.updateNetworkAccessMode(mode)
         captchaCheckJob?.cancel()
+        _loginUiState.update {
+            it.copy(
+                formState = null,
+                needCaptcha = false,
+                captcha = "",
+                captchaBytes = null,
+                errorMessage = null
+            )
+        }
+        val label = when (mode) {
+            AppSettings.ACCESS_MODE_DIRECT -> "校园直连（适合校园网 Wi-Fi）"
+            AppSettings.ACCESS_MODE_WEBVPN -> "校外 WebVPN（适合手机流量 / 校外网络）"
+            else -> "智能切换（校园直连优先，校外/流量自动切 WebVPN）"
+        }
+        _snackbarMessages.tryEmit("访问通道已设为：$label")
+    }
+
+    fun openWebLogin(url: String? = null, forceWebVpn: Boolean? = null) {
+        captchaCheckJob?.cancel()
+        val useWebVpn = forceWebVpn
+            ?: url?.let { WengineWebVpnCodec.isWebVpnUrl(it) }
+            ?: syncRepo.shouldPreferWebVpnForInteractiveLogin(isReauth = session.value.isLoggedIn)
+        val targetUrl = url ?: if (useWebVpn) {
+            WengineWebVpnCodec.WEBVPN_CAS_ENTRY_URL
+        } else {
+            GdouCasAuthClient.CAS_LOGIN_URL
+        }
         val allCookies = syncRepo.exportCookiesForWebView()
+        val isFreshEntry = targetUrl == GdouCasAuthClient.CAS_LOGIN_URL ||
+            targetUrl == WengineWebVpnCodec.WEBVPN_CAS_ENTRY_URL
         // For fresh login page, only seed MFA fingerprint cookie so stale JSESSIONIDs don't interfere;
-        // for mid-flow MFA continuation (reAuthCheck), seed all active authserver cookies.
-        val seeds = if (url == GdouCasAuthClient.CAS_LOGIN_URL) {
+        // for mid-flow MFA continuation (reAuthCheck), seed all active authserver/WebVPN cookies.
+        val seeds = if (isFreshEntry) {
             allCookies.filter { (_, header) ->
                 header.contains("MULTIFACTOR_BROWSER_FINGERPRINT", ignoreCase = true)
             }
@@ -198,7 +230,8 @@ class MainViewModel(
         _loginUiState.update {
             it.copy(
                 showWebLogin = true,
-                webLoginUrl = url,
+                webLoginUrl = targetUrl,
+                webLoginUseWebVpn = useWebVpn,
                 webLoginSeedCookies = seeds,
                 formState = null,
                 needCaptcha = false,
@@ -215,6 +248,7 @@ class MainViewModel(
             it.copy(
                 showWebLogin = false,
                 webLoginUrl = GdouCasAuthClient.CAS_LOGIN_URL,
+                webLoginUseWebVpn = false,
                 webLoginSeedCookies = emptyList(),
                 formState = null,
                 needCaptcha = false,
@@ -231,13 +265,14 @@ class MainViewModel(
         if (username.length < 5) return
         captchaCheckJob?.cancel()
         captchaCheckJob = viewModelScope.launch {
-            val currentForm = _loginUiState.value.formState
-                ?: syncRepo.prepareCasLogin().getOrNull()
+            val useWebVpn = syncRepo.shouldPreferWebVpnForInteractiveLogin()
+            val currentForm = _loginUiState.value.formState?.takeIf { it.viaWebVpn == useWebVpn }
+                ?: syncRepo.prepareCasLogin(useWebVpn = useWebVpn).getOrNull()
             if (_loginUiState.value.isLoading || _loginUiState.value.showWebLogin) return@launch
-            val need = syncRepo.checkNeedCaptcha(username)
+            val need = syncRepo.checkNeedCaptcha(username, useWebVpn = useWebVpn, formState = currentForm)
             if (_loginUiState.value.isLoading || _loginUiState.value.showWebLogin) return@launch
             if (need) {
-                val img = syncRepo.fetchCaptchaImage().getOrNull()
+                val img = syncRepo.fetchCaptchaImage(useWebVpn = useWebVpn, formState = currentForm).getOrNull()
                 if (_loginUiState.value.isLoading || _loginUiState.value.showWebLogin) return@launch
                 _loginUiState.update {
                     it.copy(
@@ -261,8 +296,10 @@ class MainViewModel(
 
     fun refreshCaptchaImage() {
         viewModelScope.launch {
-            val form = _loginUiState.value.formState ?: syncRepo.prepareCasLogin().getOrNull()
-            val img = syncRepo.fetchCaptchaImage().getOrNull()
+            val existing = _loginUiState.value.formState
+            val useWebVpn = existing?.viaWebVpn ?: syncRepo.shouldPreferWebVpnForInteractiveLogin()
+            val form = existing ?: syncRepo.prepareCasLogin(useWebVpn = useWebVpn).getOrNull()
+            val img = syncRepo.fetchCaptchaImage(useWebVpn = useWebVpn, formState = form).getOrNull()
             if (img != null) {
                 _loginUiState.update {
                     it.copy(
@@ -311,7 +348,10 @@ class MainViewModel(
                     }
                     applyCurrentAutoSyncSchedule()
                     _selectedWeek.value = settings.value.currentWeekNumber()
-                    _snackbarMessages.tryEmit("登录成功，已同步教务数据到本地")
+                    _snackbarMessages.tryEmit(
+                        if (res.viaWebVpn) "已通过校外 WebVPN 通道登录并同步教务数据"
+                        else "登录成功，已同步教务数据到本地"
+                    )
                 }
 
                 is CasLoginResult.CaptchaRequired -> {
@@ -333,6 +373,7 @@ class MainViewModel(
                             isLoading = false,
                             showWebLogin = true,
                             webLoginUrl = res.mfaUrl,
+                            webLoginUseWebVpn = res.viaWebVpn,
                             webLoginSeedCookies = syncRepo.exportCookiesForWebView(),
                             formState = null,
                             needCaptcha = false,
@@ -366,6 +407,7 @@ class MainViewModel(
                 it.copy(
                     showWebLogin = false,
                     webLoginUrl = GdouCasAuthClient.CAS_LOGIN_URL,
+                    webLoginUseWebVpn = false,
                     webLoginSeedCookies = emptyList(),
                     formState = null,
                     needCaptcha = false,
@@ -379,7 +421,10 @@ class MainViewModel(
                 jwCookieHeader = cookies.jwCookies,
                 authRootCookieHeader = cookies.authRootCookies,
                 authPathCookieHeader = cookies.authPathCookies,
-                ssoTicketUrl = cookies.ssoTicketUrl
+                ssoTicketUrl = cookies.ssoTicketUrl,
+                webvpnCookieHeader = cookies.webvpnCookies,
+                viaWebVpn = cookies.viaWebVpn,
+                resolvedJwBaseUrl = cookies.resolvedJwBaseUrl
             )) {
                 is RefreshOutcome.Success -> {
                     _loginUiState.update {
@@ -392,7 +437,10 @@ class MainViewModel(
                     }
                     applyCurrentAutoSyncSchedule()
                     _selectedWeek.value = settings.value.currentWeekNumber()
-                    _snackbarMessages.tryEmit("网页认证成功：${outcome.diff.summary}")
+                    _snackbarMessages.tryEmit(
+                        if (cookies.viaWebVpn) "校外 WebVPN 认证成功：${outcome.diff.summary}"
+                        else "网页认证成功：${outcome.diff.summary}"
+                    )
                 }
                 is RefreshOutcome.Failure -> {
                     _loginUiState.update {
@@ -968,10 +1016,10 @@ class MainViewModel(
     fun sendTestUpdatePush(context: Context) {
         val appCtx = context.applicationContext
         val sample = AppUpdateInfo(
-            versionName = "1.1.0",
+            versionName = "1.2.0",
             versionCode = BuildConfig.VERSION_CODE + 1,
-            releaseTitle = "啾比教务 v1.1.0 更新推送预览",
-            changelog = "• 新增 GitHub Releases 自动版本检测与系统推送通知\n• 支持应用内进度下载与一键安装新版本 APK\n• 支持直连 / 镜像加速通道自动回退\n• 修复退出重登与若干体验细节",
+            releaseTitle = "啾比教务 v1.2.0 更新推送预览",
+            changelog = "• 新增 GitHub Releases 自动版本检测与系统推送通知\n• 支持应用内进度下载与一键安装新版本 APK\n• 支持直连 / 校外 WebVPN 智能通道自动切换\n• 持续优化课表、考试与成绩查询体验",
             publishedAt = java.time.LocalDate.now().toString(),
             apkSizeBytes = 15L * 1024L * 1024L,
             sourceLabel = settings.value.updateRepoSpec.ifBlank { "测试预览" },

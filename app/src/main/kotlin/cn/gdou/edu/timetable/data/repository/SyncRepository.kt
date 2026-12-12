@@ -1,6 +1,9 @@
 package cn.gdou.edu.timetable.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.room.withTransaction
@@ -18,12 +21,14 @@ import cn.gdou.edu.timetable.data.local.db.SyncLogEntity
 import cn.gdou.edu.timetable.data.remote.CasLoginFormState
 import cn.gdou.edu.timetable.data.remote.CasLoginResult
 import cn.gdou.edu.timetable.data.remote.GdouCasAuthClient
+import cn.gdou.edu.timetable.data.remote.GdouHttpClientFactory
 import cn.gdou.edu.timetable.data.remote.GdouJwApiService
 import cn.gdou.edu.timetable.data.remote.GdouParsers
 import cn.gdou.edu.timetable.data.remote.GradeScoreComponent
 import cn.gdou.edu.timetable.data.remote.PersistentCookieJar
 import cn.gdou.edu.timetable.data.remote.RemoteStudentBundle
 import cn.gdou.edu.timetable.data.remote.SessionExpiredException
+import cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec
 import cn.gdou.edu.timetable.domain.DataDiffEngine
 import cn.gdou.edu.timetable.domain.DemoDataGenerator
 import cn.gdou.edu.timetable.domain.SyncDiffResult
@@ -41,17 +46,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import kotlin.coroutines.resume
 
 sealed interface RefreshOutcome {
     data class Success(val diff: SyncDiffResult) : RefreshOutcome
-    data class Failure(val message: String, val requiresRelogin: Boolean = false) : RefreshOutcome
+    data class Failure(
+        val message: String,
+        val requiresRelogin: Boolean = false,
+        val isNetworkError: Boolean = false
+    ) : RefreshOutcome
 }
 
 /**
  * Single Source of Truth repository coordinating:
- * 1. GDOU CAS authentication & WebView cookie login
- * 2. Fetching latest student data from jw.gdou.edu.cn
+ * 1. CAS authentication & WebView cookie login (Direct campus & off-campus WebVPN channel)
+ * 2. Fetching latest student data from JW (direct or proxied via Wengine WebVPN)
  * 3. Computing diffs against cached Room records
  * 4. Atomically replacing old local data with new data in a single Room transaction
  */
@@ -86,9 +96,80 @@ class SyncRepository(
     fun getSavedUsername(): String = credentialStore.getUsername()
     fun hasSavedPassword(): Boolean = credentialStore.hasSavedPassword()
 
-    suspend fun prepareCasLogin(): Result<CasLoginFormState> = authClient.prepareLoginPage()
-    suspend fun checkNeedCaptcha(username: String): Boolean = authClient.checkNeedCaptcha(username)
-    suspend fun fetchCaptchaImage(): Result<ByteArray> = authClient.fetchCaptchaImage()
+    /**
+     * Returns true when the device is currently on cellular data only (no Wi-Fi, Ethernet, or system VPN),
+     * where direct `jw.gdou.edu.cn` is blocked by campus firewall and WebVPN should be preferred immediately.
+     */
+    fun isCellularOnlyNetwork(): Boolean = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching false
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }.getOrDefault(false)
+
+    fun shouldPreferWebVpnForInteractiveLogin(isReauth: Boolean = false): Boolean {
+        val s = settingsStore.settings.value
+        return when (s.networkAccessMode) {
+            AppSettings.ACCESS_MODE_WEBVPN -> true
+            AppSettings.ACCESS_MODE_DIRECT -> false
+            else -> isCellularOnlyNetwork() || (isReauth && s.isActiveChannelWebVpn)
+        }
+    }
+
+    private fun resolveLoginChannelOrder(existingForm: CasLoginFormState?): List<Boolean> {
+        val mode = settingsStore.settings.value.networkAccessMode
+        return when (mode) {
+            AppSettings.ACCESS_MODE_DIRECT -> listOf(false)
+            AppSettings.ACCESS_MODE_WEBVPN -> listOf(true)
+            else -> {
+                val firstWebVpn = existingForm?.viaWebVpn ?: isCellularOnlyNetwork()
+                listOf(firstWebVpn, !firstWebVpn)
+            }
+        }
+    }
+
+    private fun resolvePreferredJwBaseUrl(): String {
+        val s = settingsStore.settings.value
+        val webVpnBase = if (s.isActiveChannelWebVpn) {
+            s.activeJwBaseUrl
+        } else {
+            WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE
+        }
+        return when (s.networkAccessMode) {
+            AppSettings.ACCESS_MODE_DIRECT -> GdouJwApiService.BASE_URL
+            AppSettings.ACCESS_MODE_WEBVPN -> webVpnBase
+            else -> {
+                if (isCellularOnlyNetwork()) webVpnBase else s.activeJwBaseUrl.ifBlank { GdouJwApiService.BASE_URL }
+            }
+        }
+    }
+
+    suspend fun prepareCasLogin(useWebVpn: Boolean = shouldPreferWebVpnForInteractiveLogin()): Result<CasLoginFormState> =
+        authClient.prepareLoginPage(useWebVpn = useWebVpn)
+
+    suspend fun checkNeedCaptcha(
+        username: String,
+        useWebVpn: Boolean = shouldPreferWebVpnForInteractiveLogin(),
+        formState: CasLoginFormState? = null
+    ): Boolean = authClient.checkNeedCaptcha(
+        username = username,
+        useWebVpn = formState?.viaWebVpn ?: useWebVpn,
+        casBaseUrlOverride = formState?.casBaseUrl,
+        refererOverride = formState?.loginPageUrl
+    )
+
+    suspend fun fetchCaptchaImage(
+        useWebVpn: Boolean = shouldPreferWebVpnForInteractiveLogin(),
+        formState: CasLoginFormState? = null
+    ): Result<ByteArray> = authClient.fetchCaptchaImage(
+        useWebVpn = formState?.viaWebVpn ?: useWebVpn,
+        casBaseUrlOverride = formState?.casBaseUrl,
+        refererOverride = formState?.loginPageUrl
+    )
 
     suspend fun loginWithCredentials(
         username: String,
@@ -97,34 +178,79 @@ class SyncRepository(
         rememberPassword: Boolean,
         existingForm: CasLoginFormState?
     ): CasLoginResult {
-        val result = authClient.login(
-            username = username,
-            password = password,
-            captcha = captcha,
-            existingForm = existingForm,
-            clearOldCookies = existingForm == null
-        )
-        if (result is CasLoginResult.Success) {
-            val outcome = refreshAllDataInternal(
-                triggerType = "LOGIN",
-                autoDetectCurrentTerm = true,
-                allowPendingLogin = true,
-                pendingUsername = username.trim()
+        val channels = resolveLoginChannelOrder(existingForm)
+        var lastFailure: CasLoginResult.Failure? = null
+
+        for ((index, useWebVpn) in channels.withIndex()) {
+            val isFallbackAttempt = index > 0
+            val formForAttempt = if (!isFallbackAttempt && existingForm?.viaWebVpn == useWebVpn) {
+                existingForm
+            } else {
+                null
+            }
+            val captchaForAttempt = if (isFallbackAttempt) "" else captcha
+
+            runCatching {
+                Log.d("GdouAuth", "loginWithCredentials attempt #${index + 1} useWebVpn=$useWebVpn fallback=$isFallbackAttempt")
+            }
+
+            val result = authClient.login(
+                username = username,
+                password = password,
+                captcha = captchaForAttempt,
+                existingForm = formForAttempt,
+                clearOldCookies = formForAttempt == null,
+                useWebVpn = useWebVpn
             )
-            return when (outcome) {
-                is RefreshOutcome.Success -> {
-                    credentialStore.saveCredentials(username, password, rememberPassword)
-                    result
-                }
-                is RefreshOutcome.Failure -> {
-                    if (outcome.requiresRelogin) {
-                        cookieJar.clearSessionCookies(preserveMfaFingerprint = true)
+
+            when (result) {
+                is CasLoginResult.Success -> {
+                    val outcome = refreshAllDataInternal(
+                        triggerType = "LOGIN",
+                        autoDetectCurrentTerm = true,
+                        allowPendingLogin = true,
+                        pendingUsername = username.trim(),
+                        overrideJwBaseUrl = result.jwBaseUrl
+                    )
+                    when (outcome) {
+                        is RefreshOutcome.Success -> {
+                            settingsStore.updateActiveJwBaseUrl(result.jwBaseUrl)
+                            credentialStore.saveCredentials(username, password, rememberPassword)
+                            return result
+                        }
+                        is RefreshOutcome.Failure -> {
+                            if (outcome.requiresRelogin) {
+                                cookieJar.clearSessionCookies(preserveMfaFingerprint = true)
+                            }
+                            lastFailure = CasLoginResult.Failure(
+                                message = outcome.message,
+                                isNetworkError = outcome.isNetworkError
+                            )
+                            if (outcome.isNetworkError && index + 1 < channels.size) {
+                                continue
+                            }
+                            return lastFailure
+                        }
                     }
-                    CasLoginResult.Failure(outcome.message)
+                }
+
+                is CasLoginResult.Failure -> {
+                    lastFailure = result
+                    // In AUTO mode, automatically fall back to the alternate channel (e.g. Direct -> WebVPN)
+                    // ONLY when the failure is a network/SSL connectivity error (never on wrong password).
+                    if (result.isNetworkError && index + 1 < channels.size) {
+                        continue
+                    }
+                    return result
+                }
+
+                is CasLoginResult.CaptchaRequired,
+                is CasLoginResult.MfaRequired -> {
+                    return result
                 }
             }
         }
-        return result
+        return lastFailure ?: CasLoginResult.Failure("登录失败，请检查网络连接后重试", isNetworkError = true)
     }
 
     fun exportCookiesForWebView(): List<Pair<String, String>> =
@@ -134,7 +260,10 @@ class SyncRepository(
         jwCookieHeader: String?,
         authRootCookieHeader: String?,
         authPathCookieHeader: String? = null,
-        ssoTicketUrl: String? = null
+        ssoTicketUrl: String? = null,
+        webvpnCookieHeader: String? = null,
+        viaWebVpn: Boolean = false,
+        resolvedJwBaseUrl: String? = null
     ): RefreshOutcome {
         val wasAlreadyLoggedIn = credentialStore.sessionState.value.isLoggedIn
         // Clear any leftover OkHttp session cookies so fresh WebView cookies never collide with stale ones
@@ -147,23 +276,63 @@ class SyncRepository(
             pathOverride = "/authserver",
             skipExactPairs = parseCookiePairs(authRootCookieHeader)
         )
+        cookieJar.importWebViewCookieHeader(WengineWebVpnCodec.WEBVPN_BASE_URL, webvpnCookieHeader, "/")
 
-        if (!ssoTicketUrl.isNullOrBlank()) {
+        var targetJwBaseUrl = when {
+            !resolvedJwBaseUrl.isNullOrBlank() -> resolvedJwBaseUrl
+            viaWebVpn -> WengineWebVpnCodec.PROXIED_JW_HTTPS_BASE
+            else -> GdouJwApiService.BASE_URL
+        }
+
+        if (viaWebVpn) {
+            if (!ssoTicketUrl.isNullOrBlank()) {
+                val exchangeRes = authClient.exchangeSsoTicket(ssoTicketUrl)
+                exchangeRes.getOrNull()?.let { landed ->
+                    WengineWebVpnCodec.extractJwBaseUrl(landed)?.let { targetJwBaseUrl = it }
+                }
+            } else if (resolvedJwBaseUrl.isNullOrBlank()) {
+                // Captured on WebVPN portal right after CAS/WeCom auth: trigger JW SSO via WebVPN in OkHttp
+                when (val jwEnter = authClient.enterJwViaWebVpn()) {
+                    is CasLoginResult.Success -> {
+                        targetJwBaseUrl = jwEnter.jwBaseUrl
+                    }
+                    is CasLoginResult.MfaRequired -> {
+                        if (!wasAlreadyLoggedIn) {
+                            cookieJar.clearSessionCookies(preserveMfaFingerprint = true)
+                        }
+                        return RefreshOutcome.Failure(jwEnter.message, requiresRelogin = true)
+                    }
+                    is CasLoginResult.Failure -> {
+                        if (!wasAlreadyLoggedIn) {
+                            cookieJar.clearSessionCookies(preserveMfaFingerprint = true)
+                        }
+                        return RefreshOutcome.Failure(
+                            message = jwEnter.message,
+                            requiresRelogin = true,
+                            isNetworkError = jwEnter.isNetworkError
+                        )
+                    }
+                    is CasLoginResult.CaptchaRequired -> {
+                        return RefreshOutcome.Failure(jwEnter.message, requiresRelogin = true)
+                    }
+                }
+            }
+        } else if (!ssoTicketUrl.isNullOrBlank()) {
             val exchangeRes = authClient.exchangeSsoTicket(ssoTicketUrl)
             if (exchangeRes.isFailure && jwCookieHeader.isNullOrBlank()) {
                 val err = exchangeRes.exceptionOrNull()
-                val target = cn.gdou.edu.timetable.data.remote.GdouHttpClientFactory.lastTargetHint()
+                val target = GdouHttpClientFactory.lastTargetHint()
                 val targetSuffix = if (target.isNotBlank()) " @ $target" else ""
                 val errDetail = if (err != null) {
                     "${err.message ?: "连接异常"}（${err.javaClass.simpleName}$targetSuffix）"
                 } else {
                     "请检查网络后重试"
                 }
-                val msg = "教务换票连接失败：$errDetail"
+                val msg = "校园直连换票失败：$errDetail；如当前使用手机流量或校外网络，请切换为「校外 WebVPN」通道登录"
                 if (!wasAlreadyLoggedIn) {
                     cookieJar.clearSessionCookies(preserveMfaFingerprint = true)
                 }
-                return RefreshOutcome.Failure(msg, requiresRelogin = true)
+                return RefreshOutcome.Failure(msg, requiresRelogin = true, isNetworkError = err is IOException)
             }
         }
 
@@ -171,10 +340,12 @@ class SyncRepository(
             triggerType = "LOGIN",
             autoDetectCurrentTerm = true,
             allowPendingLogin = true,
-            pendingUsername = credentialStore.getUsername()
+            pendingUsername = credentialStore.getUsername(),
+            overrideJwBaseUrl = targetJwBaseUrl
         )
         when (outcome) {
             is RefreshOutcome.Success -> {
+                settingsStore.updateActiveJwBaseUrl(targetJwBaseUrl)
                 val detectedStudentId = database.profileDao().getProfileOnce()?.studentId.orEmpty()
                 val usernameHint = detectedStudentId.ifBlank { credentialStore.getUsername() }
                 credentialStore.markWebLoginSuccess(usernameHint)
@@ -204,7 +375,7 @@ class SyncRepository(
     }
 
     /**
-     * Refreshes all student information from GDOU JW, computes diffs against cached Room records,
+     * Refreshes all student information from JW, computes diffs against cached Room records,
      * and atomically replaces old local data with the fresh data.
      */
     suspend fun refreshAllData(
@@ -220,7 +391,8 @@ class SyncRepository(
         autoDetectCurrentTerm = autoDetectCurrentTerm,
         notifyIfChanged = notifyIfChanged,
         allowPendingLogin = false,
-        pendingUsername = ""
+        pendingUsername = "",
+        overrideJwBaseUrl = null
     )
 
     private suspend fun refreshAllDataInternal(
@@ -230,7 +402,8 @@ class SyncRepository(
         autoDetectCurrentTerm: Boolean = false,
         notifyIfChanged: Boolean = false,
         allowPendingLogin: Boolean = false,
-        pendingUsername: String = ""
+        pendingUsername: String = "",
+        overrideJwBaseUrl: String? = null
     ): RefreshOutcome = syncMutex.withLock {
         val session = credentialStore.sessionState.value
         if (!session.isLoggedIn && !allowPendingLogin) {
@@ -247,11 +420,13 @@ class SyncRepository(
                 val rev = if (triggerType == "LOGIN") 0 else ++demoRevisionCounter
                 DemoDataGenerator.buildBundle(rev)
             } else if (allowPendingLogin) {
+                val baseUrl = overrideJwBaseUrl ?: resolvePreferredJwBaseUrl()
                 jwApiService.fetchAllStudentData(
                     requestedXnm = targetXnm,
                     requestedXqm = targetXqm,
                     fallbackStudentId = pendingUsername.ifBlank { credentialStore.getUsername() },
-                    autoDetectCurrentTerm = autoDetectCurrentTerm
+                    autoDetectCurrentTerm = autoDetectCurrentTerm,
+                    baseUrl = baseUrl
                 )
             } else {
                 fetchRemoteWithAutoRelogin(
@@ -331,9 +506,10 @@ class SyncRepository(
                 credentialStore.markWebLoginSuccess(bundle.profile.studentId)
             }
 
+            val channelTag = if (settingsStore.settings.value.isActiveChannelWebVpn) "WebVPN" else "校园直连"
             settingsStore.recordSyncMeta(
                 timestamp = now,
-                status = if (diff.hasChanges) "已更新并替换本地数据" else "同步成功（无变动）",
+                status = if (diff.hasChanges) "已更新并替换本地数据（$channelTag）" else "同步成功（无变动 · $channelTag）",
                 changeSummary = diff.summary
             )
 
@@ -346,10 +522,14 @@ class SyncRepository(
             val msg = expired.message ?: "登录会话已过期，请重新登录"
             recordFailureLog(triggerType, msg)
             RefreshOutcome.Failure(msg, requiresRelogin = true)
+        } catch (io: IOException) {
+            val msg = io.message?.takeIf { it.isNotBlank() } ?: "网络连接失败，请检查网络或切换校外 WebVPN 通道"
+            recordFailureLog(triggerType, msg)
+            RefreshOutcome.Failure(msg, requiresRelogin = false, isNetworkError = true)
         } catch (e: Exception) {
             val msg = e.message?.takeIf { it.isNotBlank() } ?: "同步失败，请检查网络连接"
             recordFailureLog(triggerType, msg)
-            RefreshOutcome.Failure(msg, requiresRelogin = false)
+            RefreshOutcome.Failure(msg, requiresRelogin = false, isNetworkError = false)
         } finally {
             _isSyncing.value = false
         }
@@ -357,8 +537,6 @@ class SyncRepository(
 
     /**
      * Fetches and caches the detailed score breakdown (平时/实验/期中/期末/总评) for a single course grade.
-     * If the local grade row predates schema v2 (`jxbId` blank), automatically refreshes grades first
-     * so the user gets the breakdown seamlessly on the first tap.
      */
     suspend fun fetchGradeBreakdown(
         grade: GradeEntity,
@@ -404,8 +582,8 @@ class SyncRepository(
         }
 
         return try {
-            val components = executeWithAutoRelogin { studentId ->
-                jwApiService.fetchGradeBreakdown(effectiveGrade, studentId)
+            val components = executeWithAutoRelogin { studentId, baseUrl ->
+                jwApiService.fetchGradeBreakdown(effectiveGrade, studentId, baseUrl)
             }
             if (components.isNotEmpty()) {
                 val targetId = database.gradeDao().getAllGradesOnce()
@@ -425,37 +603,95 @@ class SyncRepository(
         xnm: String,
         xqm: String,
         autoDetectCurrentTerm: Boolean
-    ): RemoteStudentBundle = executeWithAutoRelogin { studentId ->
+    ): RemoteStudentBundle = executeWithAutoRelogin { studentId, baseUrl ->
         jwApiService.fetchAllStudentData(
             requestedXnm = xnm,
             requestedXqm = xqm,
             fallbackStudentId = studentId,
-            autoDetectCurrentTerm = autoDetectCurrentTerm
+            autoDetectCurrentTerm = autoDetectCurrentTerm,
+            baseUrl = baseUrl
         )
     }
 
     private suspend fun <T> executeWithAutoRelogin(
-        block: suspend (studentId: String) -> T
+        block: suspend (studentId: String, jwBaseUrl: String) -> T
     ): T {
         val studentId = credentialStore.getUsername()
+        val initialBaseUrl = resolvePreferredJwBaseUrl()
+        val initialIsWebVpn = WengineWebVpnCodec.isWebVpnUrl(initialBaseUrl)
+        val accessMode = settingsStore.settings.value.networkAccessMode
+
         try {
-            return block(studentId)
+            val result = block(studentId, initialBaseUrl)
+            if (settingsStore.settings.value.activeJwBaseUrl != initialBaseUrl) {
+                settingsStore.updateActiveJwBaseUrl(initialBaseUrl)
+            }
+            return result
+        } catch (io: IOException) {
+            // If Direct failed due to off-campus/5G firewall in AUTO mode, seamlessly switch to WebVPN!
+            if (accessMode == AppSettings.ACCESS_MODE_AUTO && !initialIsWebVpn) {
+                // 1. Reuse active WebVPN ticket if already present in CookieJar
+                if (cookieJar.hasCookieForHost(WengineWebVpnCodec.WEBVPN_HOST)) {
+                    val enterRes = authClient.enterJwViaWebVpn()
+                    if (enterRes is CasLoginResult.Success) {
+                        settingsStore.updateActiveJwBaseUrl(enterRes.jwBaseUrl)
+                        return block(studentId, enterRes.jwBaseUrl)
+                    }
+                }
+                // 2. Otherwise silently re-authenticate through WebVPN with locally encrypted password
+                val savedPwd = credentialStore.getSavedPassword()
+                if (studentId.isNotBlank() && savedPwd.isNotBlank()) {
+                    val relogin = reloginWithChannels(studentId, savedPwd, listOf(true))
+                    settingsStore.updateActiveJwBaseUrl(relogin.jwBaseUrl)
+                    return block(studentId, relogin.jwBaseUrl)
+                }
+                throw SessionExpiredException("校园直连不可用（可能处于手机流量/校外网络），请使用校外 WebVPN 网页重登")
+            }
+            throw io
         } catch (expired: SessionExpiredException) {
+            // If WebVPN cookie exists and we just switched channel without JW JSESSIONID, try quick JW SSO first
+            if (initialIsWebVpn && cookieJar.hasCookieForHost(WengineWebVpnCodec.WEBVPN_HOST)) {
+                val quickEnter = authClient.enterJwViaWebVpn()
+                if (quickEnter is CasLoginResult.Success) {
+                    settingsStore.updateActiveJwBaseUrl(quickEnter.jwBaseUrl)
+                    return block(studentId, quickEnter.jwBaseUrl)
+                }
+            }
+
             // Attempt seamless background CAS re-login using locally encrypted password if available
             val savedPwd = credentialStore.getSavedPassword()
             if (studentId.isBlank() || savedPwd.isBlank()) {
-                throw SessionExpiredException("登录态已失效，请重新输入密码或网页登录")
+                val hint = if (initialIsWebVpn) {
+                    "校外 WebVPN 登录态已失效，请重新输入密码或网页登录"
+                } else {
+                    "登录态已失效，请重新输入密码或网页登录"
+                }
+                throw SessionExpiredException(hint)
             }
+
+            val channels = resolveLoginChannelOrder(existingForm = null)
+            val relogin = reloginWithChannels(studentId, savedPwd, channels)
+            settingsStore.updateActiveJwBaseUrl(relogin.jwBaseUrl)
+            return block(studentId, relogin.jwBaseUrl)
+        }
+    }
+
+    private suspend fun reloginWithChannels(
+        username: String,
+        password: String,
+        channels: List<Boolean>
+    ): CasLoginResult.Success {
+        var lastError = "自动重登失败"
+        for ((index, useWebVpn) in channels.withIndex()) {
             when (val relogin = authClient.login(
-                username = studentId,
-                password = savedPwd,
+                username = username,
+                password = password,
                 captcha = "",
                 existingForm = null,
-                clearOldCookies = true
+                clearOldCookies = true,
+                useWebVpn = useWebVpn
             )) {
-                is CasLoginResult.Success -> {
-                    return block(studentId)
-                }
+                is CasLoginResult.Success -> return relogin
                 is CasLoginResult.CaptchaRequired -> {
                     throw SessionExpiredException("教务系统要求输入验证码，请打开应用手动验证登录")
                 }
@@ -463,10 +699,15 @@ class SyncRepository(
                     throw SessionExpiredException("教务系统要求多因子认证，请打开应用使用网页认证")
                 }
                 is CasLoginResult.Failure -> {
-                    throw SessionExpiredException("自动重登失败：${relogin.message}")
+                    lastError = "自动重登失败：${relogin.message}"
+                    if (relogin.isNetworkError && index + 1 < channels.size) {
+                        continue
+                    }
+                    throw SessionExpiredException(lastError)
                 }
             }
         }
+        throw SessionExpiredException(lastError)
     }
 
     private suspend fun recordFailureLog(triggerType: String, message: String) {
@@ -527,11 +768,12 @@ class SyncRepository(
         val wasDemo = credentialStore.sessionState.value.isDemoMode
         val oldCookies = if (!wasDemo) cookieJar.snapshotAll() else emptyList()
         clearLocalCacheOnly(clearCustomData = true)
+        settingsStore.updateActiveJwBaseUrl(AppSettings.DIRECT_JW_BASE_URL)
         cookieJar.clearAll()
         clearWebViewCookiesAndStorage()
         credentialStore.clearSession(keepUsername = !wasDemo)
         if (oldCookies.isNotEmpty()) {
-            // Invalidate old CAS/JW server session asynchronously using the frozen cookie snapshot
+            // Invalidate old CAS/JW/WebVPN server session asynchronously using the frozen cookie snapshot
             // so logout UI is instant and never blocks or mutates cookies of a subsequent login.
             backgroundScope.launch {
                 withTimeoutOrNull(3_000L) {

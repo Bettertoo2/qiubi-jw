@@ -42,7 +42,9 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -71,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.gdou.edu.timetable.BuildConfig
 import cn.gdou.edu.timetable.data.remote.GdouCasAuthClient
+import cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec
 
 private const val MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
@@ -88,7 +91,10 @@ data class WebViewCapturedCookies(
     val jwCookies: String?,
     val authRootCookies: String?,
     val authPathCookies: String?,
-    val ssoTicketUrl: String? = null
+    val ssoTicketUrl: String? = null,
+    val webvpnCookies: String? = null,
+    val viaWebVpn: Boolean = false,
+    val resolvedJwBaseUrl: String? = null
 )
 
 internal fun isJwSsoTicketUrl(url: String?): Boolean {
@@ -112,6 +118,7 @@ internal fun isJwSsoTicketUrl(url: String?): Boolean {
 @Composable
 fun WebLoginScreen(
     initialUrl: String = GdouCasAuthClient.CAS_LOGIN_URL,
+    isWebVpnMode: Boolean = WengineWebVpnCodec.isWebVpnUrl(initialUrl),
     seedCookies: List<Pair<String, String>> = emptyList(),
     onBack: () -> Unit,
     onLoginCaptured: (WebViewCapturedCookies) -> Unit
@@ -119,14 +126,44 @@ fun WebLoginScreen(
     var progress by remember { mutableIntStateOf(0) }
     var isWaitingInitialLoad by remember { mutableStateOf(true) }
     var captured by remember { mutableStateOf(false) }
+    var useWebVpn by remember { mutableStateOf(isWebVpnMode || WengineWebVpnCodec.isWebVpnUrl(initialUrl)) }
+    var autoJumpedToJwFromPortal by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(false) }
     var pageTitle by remember { mutableStateOf("统一身份认证") }
     var currentUrl by remember { mutableStateOf(initialUrl) }
     var bannerMessage by remember { mutableStateOf<String?>(null) }
+    var offerSwitchToWebVpn by remember { mutableStateOf(false) }
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
 
     var mainWebView by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
+
+    fun entryUrlForMode(webVpn: Boolean): String =
+        if (webVpn) WengineWebVpnCodec.WEBVPN_CAS_ENTRY_URL else GdouCasAuthClient.CAS_LOGIN_URL
+
+    fun switchWebViewChannel(targetWebVpn: Boolean) {
+        val cm = CookieManager.getInstance()
+        useWebVpn = targetWebVpn
+        autoJumpedToJwFromPortal = false
+        offerSwitchToWebVpn = false
+        isWaitingInitialLoad = true
+        bannerMessage = if (targetWebVpn) {
+            "已切换至校外 WebVPN 通道，支持手机流量与校外网络认证"
+        } else {
+            "已切换至校园直连通道"
+        }
+        popupWebView?.destroy()
+        popupWebView = null
+        cm.removeAllCookies {
+            runCatching { WebStorage.getInstance().deleteAllData() }
+            cm.flush()
+            val targetUrl = entryUrlForMode(targetWebVpn)
+            mainWebView?.post {
+                mainWebView?.clearCache(true)
+                mainWebView?.loadUrl(targetUrl)
+            }
+        }
+    }
 
     fun mergeCookieHeaders(vararg headers: String?): String? {
         val merged = LinkedHashMap<String, String>()
@@ -146,7 +183,11 @@ fun WebLoginScreen(
             ?.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
-    fun captureAndDeliverCookies(sourceUrl: String? = null, ssoTicketUrl: String? = null) {
+    fun captureAndDeliverCookies(
+        sourceUrl: String? = null,
+        ssoTicketUrl: String? = null,
+        forceWebVpn: Boolean = false
+    ) {
         if (captured) return
         captured = true
         val cm = CookieManager.getInstance()
@@ -158,22 +199,42 @@ fun WebLoginScreen(
         val combinedJw = mergeCookieHeaders(jwHttp, jwHttps, jwCurrent)
         val authRoot = cm.getCookie("https://authserver.gdou.edu.cn")
         val authPath = cm.getCookie("https://authserver.gdou.edu.cn/authserver")
+        val webvpnCookies = mergeCookieHeaders(
+            cm.getCookie(WengineWebVpnCodec.WEBVPN_BASE_URL),
+            sourceUrl?.takeIf { WengineWebVpnCodec.isWebVpnUrl(it) }?.let { cm.getCookie(it) }
+        )
+        val isVpn = forceWebVpn || useWebVpn || WengineWebVpnCodec.isWebVpnUrl(sourceUrl)
+        val resolvedBase = WengineWebVpnCodec.extractJwBaseUrl(sourceUrl)
         Log.d(
             "GdouWebLogin",
-            "Captured cookies: hasJw=${!combinedJw.isNullOrBlank()} hasAuthRoot=${!authRoot.isNullOrBlank()} hasAuthPath=${!authPath.isNullOrBlank()} hasSsoTicket=${!ssoTicketUrl.isNullOrBlank()}"
+            "Captured cookies: viaWebVpn=$isVpn hasJw=${!combinedJw.isNullOrBlank()} hasWebVpn=${!webvpnCookies.isNullOrBlank()} hasAuthRoot=${!authRoot.isNullOrBlank()} hasAuthPath=${!authPath.isNullOrBlank()} hasSsoTicket=${!ssoTicketUrl.isNullOrBlank()} resolvedBase=$resolvedBase"
         )
         onLoginCaptured(
             WebViewCapturedCookies(
                 jwCookies = combinedJw,
                 authRootCookies = authRoot,
                 authPathCookies = authPath,
-                ssoTicketUrl = ssoTicketUrl
+                ssoTicketUrl = ssoTicketUrl,
+                webvpnCookies = webvpnCookies,
+                viaWebVpn = isVpn,
+                resolvedJwBaseUrl = resolvedBase
             )
         )
     }
 
     fun tryRescueJwNavigationError(failedUrl: String?): Boolean {
         if (captured || failedUrl.isNullOrBlank()) return false
+        val cm = CookieManager.getInstance()
+        // WebVPN proxied JW error: rescue via OkHttp's IPv4 TLS 1.2 WebVPN client using wengine_vpn_ticket
+        if (WengineWebVpnCodec.isProxiedJwUrl(failedUrl)) {
+            val vpnCookie = cm.getCookie(WengineWebVpnCodec.WEBVPN_BASE_URL).orEmpty()
+            if (vpnCookie.contains("wengine_vpn_ticket", ignoreCase = true)) {
+                Log.d("GdouWebLogin", "Rescuing failed WebVPN proxied JW navigation via OkHttp: $failedUrl")
+                captureAndDeliverCookies(sourceUrl = null, forceWebVpn = true)
+                return true
+            }
+            return false
+        }
         val lower = failedUrl.lowercase()
         val isJw = lower.startsWith("https://jw.gdou.edu.cn") || lower.startsWith("http://jw.gdou.edu.cn")
         if (!isJw) return false
@@ -182,7 +243,7 @@ fun WebLoginScreen(
             captureAndDeliverCookies(sourceUrl = failedUrl, ssoTicketUrl = failedUrl)
             return true
         }
-        val authPathCookie = CookieManager.getInstance().getCookie("https://authserver.gdou.edu.cn/authserver").orEmpty()
+        val authPathCookie = cm.getCookie("https://authserver.gdou.edu.cn/authserver").orEmpty()
         if (authPathCookie.contains("CASTGC", ignoreCase = true) || authPathCookie.contains("TGC=", ignoreCase = true)) {
             Log.d("GdouWebLogin", "Rescuing failed JW navigation using CASTGC via IPv4 OkHttp")
             captureAndDeliverCookies(sourceUrl = failedUrl, ssoTicketUrl = GdouCasAuthClient.JW_SSO_URL)
@@ -191,9 +252,42 @@ fun WebLoginScreen(
         return false
     }
 
-    fun checkUrlForJwSuccess(url: String?, fromPageFinished: Boolean = false) {
+    fun checkUrlForJwSuccess(url: String?, fromPageFinished: Boolean = false, targetView: WebView? = null) {
         if (url.isNullOrBlank() || captured) return
+        val cm = CookieManager.getInstance()
         val lower = url.lowercase()
+
+        // 1. WebVPN flow: once authenticated onto WebVPN portal, jump automatically into proxied JW SSO
+        if (WengineWebVpnCodec.isWebVpnPortalUrl(url)) {
+            val vpnCookie = cm.getCookie(WengineWebVpnCodec.WEBVPN_BASE_URL).orEmpty()
+            if (vpnCookie.contains("wengine_vpn_ticket", ignoreCase = true) && !autoJumpedToJwFromPortal) {
+                autoJumpedToJwFromPortal = true
+                bannerMessage = "校外 WebVPN 认证成功，正在自动进入教务系统…"
+                val viewToNav = targetView ?: mainWebView
+                viewToNav?.post {
+                    viewToNav.loadUrl(WengineWebVpnCodec.PROXIED_JW_HTTPS_SSO_URL)
+                }
+            }
+            return
+        }
+
+        // 2. WebVPN proxied JW content page
+        if (WengineWebVpnCodec.isProxiedJwUrl(url)) {
+            if (lower.contains("login_slogin") ||
+                lower.contains("login_") ||
+                lower.contains("authserver") ||
+                lower.contains("/sso/") ||
+                lower.contains("logout")
+            ) return
+            val vpnCookie = cm.getCookie(WengineWebVpnCodec.WEBVPN_BASE_URL).orEmpty()
+            if (!vpnCookie.contains("wengine_vpn_ticket", ignoreCase = true)) return
+            if (fromPageFinished || lower.contains("index_initmenu")) {
+                captureAndDeliverCookies(sourceUrl = url, forceWebVpn = true)
+            }
+            return
+        }
+
+        // 3. Direct campus JW flow
         val isOnJw = lower.startsWith("https://jw.gdou.edu.cn") || lower.startsWith("http://jw.gdou.edu.cn")
         if (!isOnJw) return
         // Never capture during intermediate SSO ticket exchange (/sso/jziotlogin), logout, or login redirect pages
@@ -204,7 +298,6 @@ fun WebLoginScreen(
             lower.contains("logout")
         ) return
         // Wait for page finish (or confirmed index_initMenu navigation) with an active JW JSESSIONID
-        val cm = CookieManager.getInstance()
         val jwCookie = mergeCookieHeaders(
             cm.getCookie("http://jw.gdou.edu.cn"),
             cm.getCookie("https://jw.gdou.edu.cn"),
@@ -213,7 +306,7 @@ fun WebLoginScreen(
         val hasSession = jwCookie.contains("JSESSIONID", ignoreCase = true)
         if (!hasSession) return
         if (fromPageFinished || lower.contains("index_initmenu")) {
-            captureAndDeliverCookies(url)
+            captureAndDeliverCookies(sourceUrl = url, forceWebVpn = false)
         }
     }
 
@@ -391,13 +484,13 @@ fun WebLoginScreen(
                         super.onPageFinished(v, url)
                         if (!url.isNullOrBlank()) currentUrl = url
                         CookieManager.getInstance().flush()
-                        checkUrlForJwSuccess(url, fromPageFinished = true)
+                        checkUrlForJwSuccess(url, fromPageFinished = true, targetView = v)
                     }
 
                     override fun doUpdateVisitedHistory(v: WebView?, url: String?, isReload: Boolean) {
                         super.doUpdateVisitedHistory(v, url, isReload)
                         if (!url.isNullOrBlank()) currentUrl = url
-                        checkUrlForJwSuccess(url, fromPageFinished = false)
+                        checkUrlForJwSuccess(url, fromPageFinished = false, targetView = v)
                     }
 
                     override fun onReceivedError(
@@ -464,9 +557,13 @@ fun WebLoginScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "教务统一身份认证页",
+                            text = if (useWebVpn) "校外 WebVPN 认证通道" else "校园直连认证通道",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (useWebVpn) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -492,7 +589,16 @@ fun WebLoginScreen(
                     }
                 },
                 actions = {
-                    // Toggle Mobile / Desktop User-Agent (helpful for GDOU PC MFA / WeCom QR)
+                    // Toggle between off-campus WebVPN channel and campus Direct channel
+                    IconButton(onClick = { switchWebViewChannel(!useWebVpn) }) {
+                        Icon(
+                            imageVector = if (useWebVpn) Icons.Outlined.Wifi else Icons.Outlined.Public,
+                            contentDescription = if (useWebVpn) "切换为校园直连" else "切换为校外 WebVPN",
+                            tint = if (useWebVpn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    // Toggle Mobile / Desktop User-Agent (helpful for PC MFA / WeCom QR)
                     IconButton(onClick = {
                         desktopMode = !desktopMode
                         val ua = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
@@ -500,8 +606,10 @@ fun WebLoginScreen(
                         popupWebView?.settings?.userAgentString = ua
                         bannerMessage = if (desktopMode) "已切换为电脑版网页视图" else "已切换为手机版网页视图"
                         (popupWebView ?: mainWebView)?.loadUrl(
-                            if (currentUrl.contains("authserver.gdou.edu.cn/authserver/login")) {
-                                GdouCasAuthClient.CAS_LOGIN_URL
+                            if (WengineWebVpnCodec.isAnyAuthServerUrl(currentUrl) &&
+                                currentUrl.contains("/authserver/login", ignoreCase = true)
+                            ) {
+                                entryUrlForMode(useWebVpn)
                             } else {
                                 currentUrl
                             }
@@ -516,14 +624,17 @@ fun WebLoginScreen(
                     // Safely reset all cookies & WebStorage (waits for async callback before reloading!)
                     IconButton(onClick = {
                         val cm = CookieManager.getInstance()
+                        autoJumpedToJwFromPortal = false
                         cm.removeAllCookies {
                             runCatching { WebStorage.getInstance().deleteAllData() }
                             cm.flush()
                             bannerMessage = "已清理网页登录态并重新加载登录页"
                             popupWebView?.destroy()
                             popupWebView = null
-                            mainWebView?.clearCache(true)
-                            mainWebView?.loadUrl(GdouCasAuthClient.CAS_LOGIN_URL)
+                            mainWebView?.post {
+                                mainWebView?.clearCache(true)
+                                mainWebView?.loadUrl(entryUrlForMode(useWebVpn))
+                            }
                         }
                     }) {
                         Icon(Icons.Outlined.DeleteSweep, contentDescription = "清除登录态")
@@ -572,8 +683,16 @@ fun WebLoginScreen(
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
                         )
+                        if (offerSwitchToWebVpn && !useWebVpn) {
+                            TextButton(onClick = { switchWebViewChannel(true) }) {
+                                Text("改用 WebVPN", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                         IconButton(
-                            onClick = { bannerMessage = null },
+                            onClick = {
+                                bannerMessage = null
+                                offerSwitchToWebVpn = false
+                            },
                             modifier = Modifier.size(24.dp)
                         ) {
                             Icon(
@@ -586,16 +705,16 @@ fun WebLoginScreen(
                 }
             }
 
-            // Quick manual sync bar ONLY when actually navigated onto jw.gdou.edu.cn (never match ?service= query param!)
+            // Quick manual sync bar ONLY when actually navigated onto JW (direct or WebVPN) or authenticated WebVPN portal
             val lowerCurrentUrl = currentUrl.lowercase()
-            if ((lowerCurrentUrl.startsWith("https://jw.gdou.edu.cn") ||
-                    lowerCurrentUrl.startsWith("http://jw.gdou.edu.cn")) &&
+            val isOnJwContentPage = WengineWebVpnCodec.isAnyJwUrl(currentUrl) &&
                 !lowerCurrentUrl.contains("login_slogin") &&
                 !lowerCurrentUrl.contains("login_") &&
                 !lowerCurrentUrl.contains("/sso/") &&
                 !lowerCurrentUrl.contains("authserver") &&
                 !lowerCurrentUrl.contains("logout")
-            ) {
+            val isOnWebVpnPortal = WengineWebVpnCodec.isWebVpnPortalUrl(currentUrl)
+            if (isOnJwContentPage || isOnWebVpnPortal) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.fillMaxWidth()
@@ -608,12 +727,23 @@ fun WebLoginScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "已进入教务系统，若未自动跳转请点击同步",
+                            text = if (isOnWebVpnPortal) {
+                                "已登录校外 WebVPN，若未自动进入教务请点击同步"
+                            } else {
+                                "已进入教务系统，若未自动跳转请点击同步"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { captureAndDeliverCookies(currentUrl) }) {
+                        TextButton(
+                            onClick = {
+                                captureAndDeliverCookies(
+                                    sourceUrl = if (isOnWebVpnPortal) null else currentUrl,
+                                    forceWebVpn = useWebVpn || isOnWebVpnPortal || WengineWebVpnCodec.isWebVpnUrl(currentUrl)
+                                )
+                            }
+                        ) {
                             Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("同步数据", fontWeight = FontWeight.SemiBold)
@@ -686,8 +816,8 @@ fun WebLoginScreen(
                                     if (!url.isNullOrBlank()) {
                                         currentUrl = url
                                     }
-                                    // Guard against zero-height vh collapse on GDOU mobile MFA pages
-                                    if (url != null && url.contains("authserver.gdou.edu.cn", ignoreCase = true)) {
+                                    // Guard against zero-height vh collapse on mobile MFA pages (direct or WebVPN)
+                                    if (WengineWebVpnCodec.isAnyAuthServerUrl(url)) {
                                         view?.evaluateJavascript(
                                             """
                                             (function(){
@@ -708,7 +838,7 @@ fun WebLoginScreen(
                                         )
                                     }
                                     CookieManager.getInstance().flush()
-                                    checkUrlForJwSuccess(url, fromPageFinished = true)
+                                    checkUrlForJwSuccess(url, fromPageFinished = true, targetView = view)
                                 }
 
                                 override fun doUpdateVisitedHistory(
@@ -721,7 +851,7 @@ fun WebLoginScreen(
                                     if (!url.isNullOrBlank()) {
                                         currentUrl = url
                                     }
-                                    checkUrlForJwSuccess(url, fromPageFinished = false)
+                                    checkUrlForJwSuccess(url, fromPageFinished = false, targetView = view)
                                 }
 
                                 override fun onReceivedError(
@@ -741,7 +871,12 @@ fun WebLoginScreen(
                                             return
                                         }
                                         val desc = error?.description?.toString().orEmpty()
-                                        bannerMessage = "页面加载遇到问题（$desc），可点击右上角刷新或切换电脑版重试"
+                                        offerSwitchToWebVpn = !useWebVpn
+                                        bannerMessage = if (!useWebVpn) {
+                                            "直连页面失败（$desc），手机流量或校外网络请点击右侧切换 WebVPN"
+                                        } else {
+                                            "页面加载遇到问题（$desc），可点击右上角刷新或切换电脑版重试"
+                                        }
                                     }
                                 }
 

@@ -103,6 +103,7 @@ fun ProfileScreen(
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     bottomBarPadding: Dp = 0.dp,
     onManualRefresh: () -> Unit,
+    onSetNetworkAccessMode: (String) -> Unit = {},
     onSetAutoRefresh: (Boolean) -> Unit,
     onSetIntervalMinutes: (Long) -> Unit,
     onSetRefreshOnStart: (Boolean) -> Unit,
@@ -474,6 +475,64 @@ fun ProfileScreen(
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(if (isSyncing) "正在同步并替换本地数据..." else "立即手动刷新（新数据替换旧数据）")
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "教务访问通道",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Surface(
+                                color = if (settings.isActiveChannelWebVpn) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = if (settings.isActiveChannelWebVpn) "当前：校外 WebVPN" else "当前：校园直连",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (settings.isActiveChannelWebVpn) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = when (settings.networkAccessMode) {
+                                AppSettings.ACCESS_MODE_DIRECT -> "仅使用校园网直连，适合在校内 Wi-Fi 下同步"
+                                AppSettings.ACCESS_MODE_WEBVPN -> "始终通过校外 WebVPN 通道访问，手机流量与校外可用"
+                                else -> "智能切换：校园 Wi-Fi 优先直连，手机流量或直连失败自动切换 WebVPN"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(
+                                AppSettings.ACCESS_MODE_AUTO to "智能切换（推荐）",
+                                AppSettings.ACCESS_MODE_DIRECT to "校园直连",
+                                AppSettings.ACCESS_MODE_WEBVPN to "校外 WebVPN"
+                            ).forEach { (modeKey, label) ->
+                                FilterChip(
+                                    selected = settings.networkAccessMode == modeKey,
+                                    onClick = { onSetNetworkAccessMode(modeKey) },
+                                    label = { Text(label) }
+                                )
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
