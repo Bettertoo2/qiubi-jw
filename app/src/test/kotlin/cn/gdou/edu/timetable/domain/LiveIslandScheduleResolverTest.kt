@@ -3,6 +3,12 @@ package cn.gdou.edu.timetable.domain
 import cn.gdou.edu.timetable.data.local.db.CourseEntity
 import cn.gdou.edu.timetable.data.local.db.CustomScheduleEventEntity
 import cn.gdou.edu.timetable.data.local.db.ExamEntity
+import cn.gdou.edu.timetable.worker.HyperOsFocusPayloadBuilder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -259,9 +265,34 @@ class LiveIslandScheduleResolverTest {
                 val preview = LiveIslandScheduleResolver.buildPreviewEvent(kind, phase)
                 assertTrue(preview.progressPercent in 0..100)
                 assertTrue(preview.shortCriticalText.isNotBlank())
-                assertTrue(preview.shortCriticalText.length <= 10)
+                assertTrue("shortCriticalText too long: ${preview.shortCriticalText}", preview.shortCriticalText.length <= 6)
                 assertTrue(preview.notificationTitle.isNotBlank())
             }
+        }
+    }
+
+    @Test
+    fun hyperOsFocusPayloadJson_isValidProtocol3AndUnderByteLimit() {
+        val json = Json { ignoreUnknownKeys = true }
+        for (kind in LiveIslandEventKind.entries) {
+            val event = LiveIslandScheduleResolver.buildPreviewEvent(kind, LiveIslandPhase.UPCOMING)
+            val raw = HyperOsFocusPayloadBuilder.buildFocusParamJson(
+                event = event,
+                isPreview = true,
+                targetActivityClass = "cn.gdou.edu.timetable.MainActivity"
+            )
+            assertTrue("JSON exceeds Xiaomi 3072B cap", raw.toByteArray(Charsets.UTF_8).size <= 3000)
+            val root = json.parseToJsonElement(raw).jsonObject
+            val paramV2 = root["param_v2"]!!.jsonObject
+            assertEquals(3, paramV2["protocol"]!!.jsonPrimitive.int)
+            assertTrue(paramV2["enableFloat"]!!.jsonPrimitive.boolean)
+            assertTrue(paramV2["islandFirstFloat"]!!.jsonPrimitive.boolean)
+            val paramIsland = paramV2["param_island"]!!.jsonObject
+            assertNotNull(paramIsland["smallIslandArea"])
+            assertNotNull(paramIsland["bigIslandArea"])
+            val timerType = paramIsland["bigIslandArea"]!!.jsonObject["sameWidthDigitInfo"]!!
+                .jsonObject["timerInfo"]!!.jsonObject["timerType"]!!.jsonPrimitive.int
+            assertEquals(-1, timerType)
         }
     }
 }

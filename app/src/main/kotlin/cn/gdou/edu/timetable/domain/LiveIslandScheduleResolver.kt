@@ -363,7 +363,7 @@ object LiveIslandScheduleResolver {
                 .coerceIn(PREP_SEGMENT_WEIGHT, TOTAL_PROGRESS_MAX)
         }
 
-        val compactRoom = compactLocationForPill(candidate.location)
+        // Keep status-bar chip critical text <= 6 chars so Android 16's 96dp chip never collapses it to icon-only
         val shortCriticalText = when (candidate.kind) {
             LiveIslandEventKind.EXAM -> if (!isInProgress) {
                 "${remainingMinutes}分后考"
@@ -371,7 +371,7 @@ object LiveIslandScheduleResolver {
                 "考剩${remainingMinutes}分"
             }
             LiveIslandEventKind.COURSE -> if (!isInProgress) {
-                if (compactRoom.isNotBlank()) "${remainingMinutes}分·$compactRoom" else "${remainingMinutes}分上课"
+                "${remainingMinutes}分上课"
             } else {
                 "剩${remainingMinutes}分"
             }
@@ -380,7 +380,7 @@ object LiveIslandScheduleResolver {
             } else {
                 "剩${remainingMinutes}分"
             }
-        }.take(10)
+        }.take(6)
 
         val titlePrefix = when (candidate.kind) {
             LiveIslandEventKind.EXAM -> if (isInProgress) "正在考试" else "即将考试"
@@ -485,15 +485,6 @@ object LiveIslandScheduleResolver {
         } else {
             presetId
         }
-    }
-
-    private fun compactLocationForPill(rawLocation: String): String {
-        val cleaned = rawLocation.trim()
-            .replace("教学楼", "")
-            .replace("实验楼", "实")
-            .replace(" ", "")
-        if (cleaned.isBlank()) return ""
-        return if (cleaned.length <= 5) cleaned else cleaned.takeLast(5)
     }
 
     private fun parseLocalTime(raw: String): LocalTime? {

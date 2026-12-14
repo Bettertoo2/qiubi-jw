@@ -632,10 +632,14 @@ class MainViewModel(
         }
         val msg = when {
             !result.posted -> "未获得通知权限，请先允许应用发送通知"
-            result.usedNativeAndroid16Style && result.canPostPromoted ->
-                "已发送「$label」至系统原生灵动岛 / 流体云（2分钟后自动收起）"
-            result.usedNativeAndroid16Style ->
-                "已发送「$label」通知；如需登上顶部胶囊，请点击卡片上方「开启系统实况 / 灵动岛权限」"
+            result.attachedHyperOsFocusParam && result.hyperOsCanShowFocus ->
+                "已通过小米超级岛协议发送「$label」（2分钟后自动收起）"
+            result.usedNativeAndroid16Style && result.promotedOngoingGranted ->
+                "已发送「$label」并获系统实况晋升（顶部胶囊 / 锁屏展示）"
+            result.attachedHyperOsFocusParam && !result.hyperOsCanShowFocus ->
+                "已发送「$label」（含超级岛参数）；当前 HyperOS 焦点权限未授权，仅在通知栏展示实况"
+            result.usedNativeAndroid16Style && !result.canPostPromoted ->
+                "已发送「$label」通知；如需登上顶部胶囊，请点击卡片上方「开启系统实况权限」"
             else ->
                 "已发送「$label」至锁屏与通知栏实时倒计时（2分钟后自动收起）"
         }

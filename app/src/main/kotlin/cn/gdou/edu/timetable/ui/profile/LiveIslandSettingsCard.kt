@@ -129,18 +129,32 @@ fun LiveIslandSettingsCard(
             MaterialTheme.colorScheme.surfaceContainerHigh,
             MaterialTheme.colorScheme.onSurfaceVariant
         )
-        capability.supportsNativeLiveUpdates && capability.hasNotificationPermission && capability.canPostPromotedNotifications -> Triple(
+        !capability.hasNotificationPermission -> Triple(
+            "需开启通知权限",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer
+        )
+        capability.hyperOs.isXiaomiHyperOs && capability.hyperOs.canShowFocus -> Triple(
+            "超级岛已就绪",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        capability.hyperOs.isXiaomiHyperOs -> Triple(
+            if (capability.supportsNativeLiveUpdates && capability.canPostPromotedNotifications) {
+                "HyperOS 通知栏实况"
+            } else {
+                "HyperOS 焦点未授权"
+            },
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        capability.supportsNativeLiveUpdates && capability.canPostPromotedNotifications -> Triple(
             "原生实况岛就绪",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer
         )
         capability.supportsNativeLiveUpdates && !capability.canPostPromotedNotifications -> Triple(
             "需开启实况权限",
-            MaterialTheme.colorScheme.errorContainer,
-            MaterialTheme.colorScheme.onErrorContainer
-        )
-        !capability.hasNotificationPermission -> Triple(
-            "需开启通知权限",
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer
         )
@@ -213,6 +227,10 @@ fun LiveIslandSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val statusDesc = when {
+                        capability.hyperOs.isXiaomiHyperOs && capability.hyperOs.canShowFocus ->
+                            "已检测到小米 HyperOS（${capability.hyperOs.hyperOsVersion}）且已获焦点/超级岛授权，已启用小米超级岛协议（param_island）与高优先级实时倒计时通道。"
+                        capability.hyperOs.isXiaomiHyperOs ->
+                            "检测到小米 HyperOS（${capability.hyperOs.hyperOsVersion}，Android ${Build.VERSION.RELEASE}）：已同时附带小米超级岛协议（param_island）与 Android 16 高优实况通知；但当前系统焦点权限返回「未授权」（HyperOS 对未在小米开放平台白名单备案的第三方应用会限制直接上岛，故仅在通知栏与锁屏展示实况进度卡片）。"
                         capability.supportsNativeLiveUpdates && capability.canPostPromotedNotifications && capability.hasNotificationPermission ->
                             "已适配 Android 16 原生实况通知（流体云 / 超级岛 / 原子岛 / 锁屏胶囊），课前、考前将自动上岛展示实时倒计时与进度条。"
                         capability.supportsNativeLiveUpdates ->
@@ -226,11 +244,29 @@ fun LiveIslandSettingsCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    if (capability.hyperOs.isXiaomiHyperOs) {
+                        val promotedText = if (!capability.supportsNativeLiveUpdates) {
+                            "系统 < Android 16"
+                        } else if (capability.canPostPromotedNotifications) {
+                            "已开启"
+                        } else {
+                            "未开启"
+                        }
+                        val focusText = if (capability.hyperOs.canShowFocus) "已授权" else "未授权"
+                        val islandFeatureText = if (capability.hyperOs.supportsIslandFeature) "支持" else "未检测到"
+                        Text(
+                            text = "诊断：超级岛特性 $islandFeatureText · 焦点权限(canShowFocus) $focusText · A16实况权限 $promotedText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     val needNotif = !capability.hasNotificationPermission
                     val needPromoted = capability.supportsNativeLiveUpdates && !capability.canPostPromotedNotifications
                     val needExact = !capability.canScheduleExactAlarms
+                    val showHyperOsNotifBtn = capability.hyperOs.isXiaomiHyperOs && !capability.hyperOs.canShowFocus
 
-                    if (needNotif || needPromoted || needExact) {
+                    if (needNotif || needPromoted || needExact || showHyperOsNotifBtn) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -258,7 +294,17 @@ fun LiveIslandSettingsCard(
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("开启系统实况 / 灵动岛权限")
+                                    Text("开启系统实况权限")
+                                }
+                            }
+                            if (showHyperOsNotifBtn) {
+                                OutlinedButton(
+                                    onClick = { LiveIslandNotificationManager.openAppNotificationSettings(context) },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("通知与悬浮管理")
                                 }
                             }
                             if (needExact) {

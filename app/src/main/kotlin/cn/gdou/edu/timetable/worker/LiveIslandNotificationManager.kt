@@ -29,27 +29,35 @@ data class LiveIslandCapabilityStatus(
     val supportsNativeLiveUpdates: Boolean,
     val hasNotificationPermission: Boolean,
     val canPostPromotedNotifications: Boolean,
-    val canScheduleExactAlarms: Boolean
+    val canScheduleExactAlarms: Boolean,
+    val hyperOs: HyperOsIslandStatus
 )
 
 data class LiveIslandPostResult(
     val posted: Boolean,
     val usedNativeAndroid16Style: Boolean,
     val canPostPromoted: Boolean,
-    val hasPromotableCharacteristics: Boolean
+    val hasPromotableCharacteristics: Boolean,
+    val promotedOngoingGranted: Boolean,
+    val attachedHyperOsFocusParam: Boolean,
+    val hyperOsCanShowFocus: Boolean
 )
 
 /**
  * Builds and posts real-time class, exam, and schedule Live Island notifications:
- * - On Android 16 (API 36+): uses native `Notification.ProgressStyle` + `setShortCriticalText` +
- *   `android.requestPromotedOngoing=true` + native countdown chronometer so ColorOS 16 流体云,
- *   HyperOS 3 超级岛, OriginOS 6 原子岛, One UI 8+ Now Bar, and stock Android 16 render it
- *   directly in the status-bar island capsule and lock screen without requiring OEM whitelists.
+ * - Uses an `IMPORTANCE_HIGH` silent channel so OEM island surfaces (HyperOS, ColorOS, OriginOS,
+ *   One UI, stock Android 16) allow floating & island promotion without audible spam.
+ * - On Android 16 (API 36+): uses native `Notification.ProgressStyle` + concise `setShortCriticalText`
+ *   (<= 6 chars) + `android.requestPromotedOngoing=true` + native countdown chronometer.
+ * - On Xiaomi HyperOS devices: additionally attaches Xiaomi's documented `miui.focus.param`
+ *   (`param_v2` protocol 3 + `param_island`) + `miui.focus.pics` + `miui.focus.actions` extras and
+ *   reports honest `canShowFocus` / `FLAG_PROMOTED_ONGOING` diagnostics.
  * - On Android 8.0–15 (API 26–35): gracefully degrades to a pinned lock-screen ongoing countdown
- *   notification with a live progress bar.
+ *   notification with a live progress bar (plus HyperOS focus extras on Xiaomi devices).
  */
 object LiveIslandNotificationManager {
-    const val CHANNEL_ID = "live_schedule_island"
+    private const val LEGACY_CHANNEL_ID = "live_schedule_island"
+    const val CHANNEL_ID = "live_schedule_island_v2"
     const val EXTRA_OPEN_TAB_INDEX = "extra_open_tab_index"
     const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
     const val NOTIFICATION_ID_LIVE_ISLAND = 202630
@@ -58,12 +66,13 @@ object LiveIslandNotificationManager {
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         val channel = NotificationChannel(
             CHANNEL_ID,
             "实况灵动岛提醒（上课 / 考试 / 日程）",
-            NotificationManager.IMPORTANCE_DEFAULT
+            NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "在系统灵动岛、流体云、原子岛或锁屏实时展示上课、考试与日程倒计时和进度"
+            description = "在系统灵动岛、流体云、超级岛、原子岛或锁屏实时展示上课、考试与日程倒计时和进度"
             setSound(null, null)
             enableVibration(false)
             setShowBadge(false)
@@ -87,12 +96,14 @@ object LiveIslandNotificationManager {
         } else {
             true
         }
+        val hyperOs = HyperOsFocusPayloadBuilder.inspectHyperOs(context)
         return LiveIslandCapabilityStatus(
             sdkInt = Build.VERSION.SDK_INT,
             supportsNativeLiveUpdates = isApi36Plus,
             hasNotificationPermission = hasNotifPerm,
             canPostPromotedNotifications = canPromote,
-            canScheduleExactAlarms = canExact
+            canScheduleExactAlarms = canExact,
+            hyperOs = hyperOs
         )
     }
 
@@ -139,6 +150,26 @@ object LiveIslandNotificationManager {
         }
     }
 
+    fun openAppNotificationSettings(context: Context) {
+        val intents = listOf(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in intents) {
+            val launched = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) return
+        }
+    }
+
     fun openExactAlarmSettings(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
@@ -164,7 +195,10 @@ object LiveIslandNotificationManager {
                 posted = false,
                 usedNativeAndroid16Style = caps.supportsNativeLiveUpdates,
                 canPostPromoted = caps.canPostPromotedNotifications,
-                hasPromotableCharacteristics = false
+                hasPromotableCharacteristics = false,
+                promotedOngoingGranted = false,
+                attachedHyperOsFocusParam = false,
+                hyperOsCanShowFocus = caps.hyperOs.canShowFocus
             )
         }
 
@@ -205,6 +239,20 @@ object LiveIslandNotificationManager {
             }
         }
 
+        val hyperOsExtras = if (caps.hyperOs.isXiaomiHyperOs) {
+            runCatching {
+                HyperOsFocusPayloadBuilder.buildExtrasBundle(
+                    context = context,
+                    event = event,
+                    iconRes = iconRes,
+                    dismissPendingIntent = dismissPendingIntent,
+                    isPreview = isPreview
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+
         val (notification, usedApi36, promotable) = if (Build.VERSION.SDK_INT >= 36) {
             val built = buildAndroid16LiveNotification(
                 context = context,
@@ -213,13 +261,11 @@ object LiveIslandNotificationManager {
                 subText = subText,
                 isPreview = isPreview,
                 contentPendingIntent = contentPendingIntent,
-                dismissPendingIntent = dismissPendingIntent
+                dismissPendingIntent = dismissPendingIntent,
+                extraBundle = hyperOsExtras,
+                preferHyperOsFocusLayout = caps.hyperOs.isXiaomiHyperOs && caps.hyperOs.canShowFocus
             )
             val isPromotable = runCatching { built.hasPromotableCharacteristics() }.getOrDefault(false)
-            Log.d(
-                TAG,
-                "Built Android 16 Live Update: kind=${event.kind} phase=${event.phase} progress=${event.progressPercent} pill='${event.shortCriticalText}' promotable=$isPromotable canPostPromoted=${caps.canPostPromotedNotifications}"
-            )
             Triple(built, true, isPromotable)
         } else {
             val built = buildLegacyOngoingNotification(
@@ -229,7 +275,8 @@ object LiveIslandNotificationManager {
                 subText = subText,
                 isPreview = isPreview,
                 contentPendingIntent = contentPendingIntent,
-                dismissPendingIntent = dismissPendingIntent
+                dismissPendingIntent = dismissPendingIntent,
+                extraBundle = hyperOsExtras
             )
             Triple(built, false, false)
         }
@@ -242,11 +289,31 @@ object LiveIslandNotificationManager {
             false
         }
 
+        val promotedFlagGranted = if (posted && Build.VERSION.SDK_INT >= 36) {
+            runCatching {
+                nm.activeNotifications
+                    .firstOrNull { it.id == NOTIFICATION_ID_LIVE_ISLAND }
+                    ?.notification
+                    ?.let { (it.flags and Notification.FLAG_PROMOTED_ONGOING) != 0 }
+                    ?: false
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        Log.d(
+            TAG,
+            "Posted Live Island: posted=$posted api36=$usedApi36 promotable=$promotable promotedFlag=$promotedFlagGranted canPostPromoted=${caps.canPostPromotedNotifications} hyperOs=${caps.hyperOs.isXiaomiHyperOs} canShowFocus=${caps.hyperOs.canShowFocus} pill='${event.shortCriticalText}'"
+        )
+
         return LiveIslandPostResult(
             posted = posted,
             usedNativeAndroid16Style = usedApi36,
             canPostPromoted = caps.canPostPromotedNotifications,
-            hasPromotableCharacteristics = promotable
+            hasPromotableCharacteristics = promotable,
+            promotedOngoingGranted = promotedFlagGranted,
+            attachedHyperOsFocusParam = hyperOsExtras != null,
+            hyperOsCanShowFocus = caps.hyperOs.canShowFocus
         )
     }
 
@@ -264,25 +331,10 @@ object LiveIslandNotificationManager {
         subText: String,
         isPreview: Boolean,
         contentPendingIntent: PendingIntent,
-        dismissPendingIntent: PendingIntent
+        dismissPendingIntent: PendingIntent,
+        extraBundle: Bundle?,
+        preferHyperOsFocusLayout: Boolean
     ): Notification {
-        val (prepColor, activeColor) = segmentColorsForKind(event.kind)
-        val progressStyle = Notification.ProgressStyle()
-            .setStyledByProgress(true)
-            .addProgressSegment(
-                Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
-                    .setColor(prepColor)
-            )
-            .addProgressSegment(
-                Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.ACTIVE_SEGMENT_WEIGHT)
-                    .setColor(activeColor)
-            )
-            .addProgressPoint(
-                Notification.ProgressStyle.Point(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
-                    .setColor(activeColor)
-            )
-            .setProgress(event.progressPercent.coerceIn(0, LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX))
-
         val dismissAction = Notification.Action.Builder(
             null,
             if (isPreview) "关闭预览" else "关闭本次",
@@ -291,9 +343,12 @@ object LiveIslandNotificationManager {
 
         val extras = Bundle().apply {
             putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+            if (extraBundle != null) {
+                putAll(extraBundle)
+            }
         }
 
-        return Notification.Builder(context, CHANNEL_ID)
+        val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(iconRes)
             .setContentTitle(event.notificationTitle)
             .setContentText(event.notificationBody)
@@ -307,11 +362,33 @@ object LiveIslandNotificationManager {
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .setShortCriticalText(event.shortCriticalText)
-            .setStyle(progressStyle)
             .setContentIntent(contentPendingIntent)
             .addAction(dismissAction)
             .addExtras(extras)
-            .build()
+
+        // When HyperOS official Focus permission is active, let `miui.focus.param` drive the island
+        // template cleanly; otherwise attach Android 16 native ProgressStyle for Live Updates.
+        if (!preferHyperOsFocusLayout) {
+            val (prepColor, activeColor) = segmentColorsForKind(event.kind)
+            val progressStyle = Notification.ProgressStyle()
+                .setStyledByProgress(true)
+                .addProgressSegment(
+                    Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
+                        .setColor(prepColor)
+                )
+                .addProgressSegment(
+                    Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.ACTIVE_SEGMENT_WEIGHT)
+                        .setColor(activeColor)
+                )
+                .addProgressPoint(
+                    Notification.ProgressStyle.Point(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
+                        .setColor(activeColor)
+                )
+                .setProgress(event.progressPercent.coerceIn(0, LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX))
+            builder.setStyle(progressStyle)
+        }
+
+        return builder.build()
     }
 
     private fun buildLegacyOngoingNotification(
@@ -321,9 +398,10 @@ object LiveIslandNotificationManager {
         subText: String,
         isPreview: Boolean,
         contentPendingIntent: PendingIntent,
-        dismissPendingIntent: PendingIntent
+        dismissPendingIntent: PendingIntent,
+        extraBundle: Bundle?
     ): Notification {
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(iconRes)
             .setContentTitle(event.notificationTitle)
             .setContentText(event.notificationBody)
@@ -333,7 +411,7 @@ object LiveIslandNotificationManager {
             .setOnlyAlertOnce(!isPreview)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setWhen(event.chronometerTargetMs)
             .setShowWhen(true)
             .setUsesChronometer(true)
@@ -345,7 +423,11 @@ object LiveIslandNotificationManager {
             )
             .setContentIntent(contentPendingIntent)
             .addAction(0, if (isPreview) "关闭预览" else "关闭本次", dismissPendingIntent)
-            .build()
+
+        if (extraBundle != null) {
+            builder.addExtras(extraBundle)
+        }
+        return builder.build()
     }
 
     private fun iconForKind(kind: LiveIslandEventKind): Int = when (kind) {
