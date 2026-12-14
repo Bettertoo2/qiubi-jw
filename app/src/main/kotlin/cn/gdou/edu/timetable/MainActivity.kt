@@ -19,10 +19,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.gdou.edu.timetable.ui.GdouAppRoot
 import cn.gdou.edu.timetable.ui.MainViewModel
 import cn.gdou.edu.timetable.ui.theme.GdouTheme
+import cn.gdou.edu.timetable.worker.LiveIslandNotificationManager
 import cn.gdou.edu.timetable.worker.UpdateNotificationHelper
 
 class MainActivity : ComponentActivity() {
     private var openUpdateSignal by mutableIntStateOf(0)
+    private var openTabSignal by mutableIntStateOf(0)
+    private var requestedTabIndex by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +52,9 @@ class MainActivity : ComponentActivity() {
                     val vm: MainViewModel = viewModel(factory = MainViewModel.factory(container))
                     GdouAppRoot(
                         viewModel = vm,
-                        openUpdateSignal = openUpdateSignal
+                        openUpdateSignal = openUpdateSignal,
+                        openTabSignal = openTabSignal,
+                        requestedTabIndex = requestedTabIndex
                     )
                 }
             }
@@ -66,6 +71,14 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
             intent.removeExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_DIALOG)
             openUpdateSignal += 1
+        }
+        if (intent != null && intent.hasExtra(LiveIslandNotificationManager.EXTRA_OPEN_TAB_INDEX)) {
+            val tabIdx = intent.getIntExtra(LiveIslandNotificationManager.EXTRA_OPEN_TAB_INDEX, -1)
+            intent.removeExtra(LiveIslandNotificationManager.EXTRA_OPEN_TAB_INDEX)
+            if (tabIdx in 0..3) {
+                requestedTabIndex = tabIdx
+                openTabSignal += 1
+            }
         }
     }
 }

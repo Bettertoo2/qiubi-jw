@@ -72,7 +72,9 @@ class SyncRepository(
     private val settingsStore: AppSettingsStore,
     private val cookieJar: PersistentCookieJar,
     private val authClient: GdouCasAuthClient,
-    private val jwApiService: GdouJwApiService
+    private val jwApiService: GdouJwApiService,
+    private val onScheduleDataChanged: () -> Unit = {},
+    private val onLoggedOut: () -> Unit = {}
 ) {
     private val syncMutex = Mutex()
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -517,6 +519,7 @@ class SyncRepository(
                 SyncNotificationHelper.notifyChanges(appContext, diff)
             }
 
+            onScheduleDataChanged()
             RefreshOutcome.Success(diff)
         } catch (expired: SessionExpiredException) {
             val msg = expired.message ?: "登录会话已过期，请重新登录"
@@ -733,17 +736,19 @@ class SyncRepository(
     }
 
     suspend fun saveCustomExam(exam: ExamEntity): Long =
-        database.examDao().insert(exam.copy(isCustom = true))
+        database.examDao().insert(exam.copy(isCustom = true)).also { onScheduleDataChanged() }
 
     suspend fun deleteCustomExam(examId: Long) {
         database.examDao().deleteById(examId)
+        onScheduleDataChanged()
     }
 
     suspend fun saveCustomEvent(event: CustomScheduleEventEntity): Long =
-        database.customEventDao().insert(event)
+        database.customEventDao().insert(event).also { onScheduleDataChanged() }
 
     suspend fun deleteCustomEvent(eventId: Long) {
         database.customEventDao().deleteById(eventId)
+        onScheduleDataChanged()
     }
 
     suspend fun clearLocalCacheOnly(clearCustomData: Boolean = false) {
@@ -772,6 +777,7 @@ class SyncRepository(
         cookieJar.clearAll()
         clearWebViewCookiesAndStorage()
         credentialStore.clearSession(keepUsername = !wasDemo)
+        onLoggedOut()
         if (oldCookies.isNotEmpty()) {
             // Invalidate old CAS/JW/WebVPN server session asynchronously using the frozen cookie snapshot
             // so logout UI is instant and never blocks or mutates cookies of a subsequent login.

@@ -75,6 +75,8 @@ import cn.gdou.edu.timetable.data.local.db.StudentProfileEntity
 import cn.gdou.edu.timetable.data.local.db.SyncLogEntity
 import cn.gdou.edu.timetable.data.remote.AppUpdateClient
 import cn.gdou.edu.timetable.domain.GdouPeriodSchedule
+import cn.gdou.edu.timetable.domain.LiveIslandEventKind
+import cn.gdou.edu.timetable.domain.LiveIslandPhase
 import cn.gdou.edu.timetable.ui.AppUpdateUiState
 import cn.gdou.edu.timetable.ui.MainViewModel
 import cn.gdou.edu.timetable.ui.components.UpdateSourceConfigDialog
@@ -101,6 +103,7 @@ fun ProfileScreen(
     calculatedGpa: Double,
     isSyncing: Boolean,
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    isLiveIslandPreviewActive: Boolean = false,
     bottomBarPadding: Dp = 0.dp,
     onManualRefresh: () -> Unit,
     onSetNetworkAccessMode: (String) -> Unit = {},
@@ -110,6 +113,14 @@ fun ProfileScreen(
     onSetNotifyOnChange: (Boolean) -> Unit,
     onSetSemesterStartDate: (String) -> Unit,
     onSetSchedulePreset: (String) -> Unit,
+    onSetLiveIslandEnabled: (Boolean) -> Unit = {},
+    onSetLiveIslandCourseEnabled: (Boolean) -> Unit = {},
+    onSetLiveIslandExamEnabled: (Boolean) -> Unit = {},
+    onSetLiveIslandEventEnabled: (Boolean) -> Unit = {},
+    onSetLiveIslandCourseLeadMinutes: (Int) -> Unit = {},
+    onSetLiveIslandExamLeadMinutes: (Int) -> Unit = {},
+    onPreviewLiveIsland: (LiveIslandEventKind, LiveIslandPhase) -> Unit = { _, _ -> },
+    onDismissLiveIslandPreview: () -> Unit = {},
     onSetThemeSeedColor: (Long) -> Unit,
     onSetThemeDarkMode: (String) -> Unit,
     onSetBottomBarTransparency: (Float) -> Unit,
@@ -638,6 +649,22 @@ fun ProfileScreen(
                         }
                     }
                 }
+            }
+
+            // 2.2 Live Island (Android 16 Live Updates / Lock-Screen Countdown) Card
+            item {
+                LiveIslandSettingsCard(
+                    settings = settings,
+                    isPreviewActive = isLiveIslandPreviewActive,
+                    onSetLiveIslandEnabled = onSetLiveIslandEnabled,
+                    onSetCourseEnabled = onSetLiveIslandCourseEnabled,
+                    onSetExamEnabled = onSetLiveIslandExamEnabled,
+                    onSetEventEnabled = onSetLiveIslandEventEnabled,
+                    onSetCourseLeadMinutes = onSetLiveIslandCourseLeadMinutes,
+                    onSetExamLeadMinutes = onSetLiveIslandExamLeadMinutes,
+                    onPreviewLiveIsland = onPreviewLiveIsland,
+                    onDismissPreview = onDismissLiveIslandPreview
+                )
             }
 
             // 2.5 App Version Update Push Card (GitHub Releases + In-App APK Upgrade)

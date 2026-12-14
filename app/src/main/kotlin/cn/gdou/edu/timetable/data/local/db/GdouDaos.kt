@@ -144,6 +144,9 @@ interface CustomScheduleEventDao {
     @Query("SELECT * FROM custom_schedule_events ORDER BY dateIso ASC, startTime ASC, id ASC")
     fun observeAll(): Flow<List<CustomScheduleEventEntity>>
 
+    @Query("SELECT * FROM custom_schedule_events ORDER BY dateIso ASC, startTime ASC, id ASC")
+    suspend fun getAllOnce(): List<CustomScheduleEventEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(event: CustomScheduleEventEntity): Long
 

@@ -38,7 +38,13 @@ data class AppSettings(
     val lastSyncStatus: String = "尚未同步",
     val lastChangeSummary: String = "",
     val networkAccessMode: String = ACCESS_MODE_AUTO,                   // AUTO | DIRECT | WEBVPN
-    val activeJwBaseUrl: String = DIRECT_JW_BASE_URL
+    val activeJwBaseUrl: String = DIRECT_JW_BASE_URL,
+    val liveIslandEnabled: Boolean = true,
+    val liveIslandCourseEnabled: Boolean = true,
+    val liveIslandExamEnabled: Boolean = true,
+    val liveIslandEventEnabled: Boolean = true,
+    val liveIslandCourseLeadMinutes: Int = DEFAULT_LIVE_ISLAND_COURSE_LEAD_MINUTES,
+    val liveIslandExamLeadMinutes: Int = DEFAULT_LIVE_ISLAND_EXAM_LEAD_MINUTES
 ) {
     val isActiveChannelWebVpn: Boolean
         get() = cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec.isWebVpnUrl(activeJwBaseUrl)
@@ -110,6 +116,12 @@ data class AppSettings(
         const val ACCESS_MODE_DIRECT = "DIRECT"
         const val ACCESS_MODE_WEBVPN = "WEBVPN"
         const val DIRECT_JW_BASE_URL = "https://jw.gdou.edu.cn"
+        const val DEFAULT_LIVE_ISLAND_COURSE_LEAD_MINUTES = 20
+        const val DEFAULT_LIVE_ISLAND_EXAM_LEAD_MINUTES = 60
+        const val MIN_COURSE_LEAD_MINUTES = 5
+        const val MAX_COURSE_LEAD_MINUTES = 120
+        const val MIN_EXAM_LEAD_MINUTES = 10
+        const val MAX_EXAM_LEAD_MINUTES = 360
 
         fun defaultXnm(today: LocalDate = LocalDate.now()): String {
             return if (today.monthValue >= 8) today.year.toString() else (today.year - 1).toString()
@@ -206,7 +218,19 @@ class AppSettingsStore(context: Context) {
             networkAccessMode = prefs.getString(KEY_NETWORK_ACCESS_MODE, AppSettings.ACCESS_MODE_AUTO)
                 ?: AppSettings.ACCESS_MODE_AUTO,
             activeJwBaseUrl = prefs.getString(KEY_ACTIVE_JW_BASE_URL, AppSettings.DIRECT_JW_BASE_URL)
-                ?.takeIf { it.isNotBlank() } ?: AppSettings.DIRECT_JW_BASE_URL
+                ?.takeIf { it.isNotBlank() } ?: AppSettings.DIRECT_JW_BASE_URL,
+            liveIslandEnabled = prefs.getBoolean(KEY_LIVE_ISLAND_ENABLED, true),
+            liveIslandCourseEnabled = prefs.getBoolean(KEY_LIVE_ISLAND_COURSE_ENABLED, true),
+            liveIslandExamEnabled = prefs.getBoolean(KEY_LIVE_ISLAND_EXAM_ENABLED, true),
+            liveIslandEventEnabled = prefs.getBoolean(KEY_LIVE_ISLAND_EVENT_ENABLED, true),
+            liveIslandCourseLeadMinutes = prefs.getInt(
+                KEY_LIVE_ISLAND_COURSE_LEAD_MINUTES,
+                AppSettings.DEFAULT_LIVE_ISLAND_COURSE_LEAD_MINUTES
+            ).coerceIn(AppSettings.MIN_COURSE_LEAD_MINUTES, AppSettings.MAX_COURSE_LEAD_MINUTES),
+            liveIslandExamLeadMinutes = prefs.getInt(
+                KEY_LIVE_ISLAND_EXAM_LEAD_MINUTES,
+                AppSettings.DEFAULT_LIVE_ISLAND_EXAM_LEAD_MINUTES
+            ).coerceIn(AppSettings.MIN_EXAM_LEAD_MINUTES, AppSettings.MAX_EXAM_LEAD_MINUTES)
         )
     }
 
@@ -363,6 +387,44 @@ class AppSettingsStore(context: Context) {
         _settings.value = read()
     }
 
+    fun updateLiveIslandEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_ISLAND_ENABLED, enabled).apply()
+        _settings.value = read()
+    }
+
+    fun updateLiveIslandCourseEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_ISLAND_COURSE_ENABLED, enabled).apply()
+        _settings.value = read()
+    }
+
+    fun updateLiveIslandExamEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_ISLAND_EXAM_ENABLED, enabled).apply()
+        _settings.value = read()
+    }
+
+    fun updateLiveIslandEventEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_ISLAND_EVENT_ENABLED, enabled).apply()
+        _settings.value = read()
+    }
+
+    fun updateLiveIslandCourseLeadMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(AppSettings.MIN_COURSE_LEAD_MINUTES, AppSettings.MAX_COURSE_LEAD_MINUTES)
+        prefs.edit().putInt(KEY_LIVE_ISLAND_COURSE_LEAD_MINUTES, clamped).apply()
+        _settings.value = read()
+    }
+
+    fun updateLiveIslandExamLeadMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(AppSettings.MIN_EXAM_LEAD_MINUTES, AppSettings.MAX_EXAM_LEAD_MINUTES)
+        prefs.edit().putInt(KEY_LIVE_ISLAND_EXAM_LEAD_MINUTES, clamped).apply()
+        _settings.value = read()
+    }
+
+    fun getDismissedLiveEventKey(): String = prefs.getString(KEY_LIVE_ISLAND_DISMISSED_KEY, "") ?: ""
+
+    fun setDismissedLiveEventKey(eventKey: String) {
+        prefs.edit().putString(KEY_LIVE_ISLAND_DISMISSED_KEY, eventKey).apply()
+    }
+
     fun resetSyncMeta() {
         prefs.edit()
             .putLong(KEY_LAST_SYNC_TS, 0L)
@@ -403,5 +465,12 @@ class AppSettingsStore(context: Context) {
         private const val KEY_LAST_CHANGE_SUMMARY = "last_change_summary"
         private const val KEY_NETWORK_ACCESS_MODE = "network_access_mode"
         private const val KEY_ACTIVE_JW_BASE_URL = "active_jw_base_url"
+        private const val KEY_LIVE_ISLAND_ENABLED = "live_island_enabled"
+        private const val KEY_LIVE_ISLAND_COURSE_ENABLED = "live_island_course_enabled"
+        private const val KEY_LIVE_ISLAND_EXAM_ENABLED = "live_island_exam_enabled"
+        private const val KEY_LIVE_ISLAND_EVENT_ENABLED = "live_island_event_enabled"
+        private const val KEY_LIVE_ISLAND_COURSE_LEAD_MINUTES = "live_island_course_lead_minutes"
+        private const val KEY_LIVE_ISLAND_EXAM_LEAD_MINUTES = "live_island_exam_lead_minutes"
+        private const val KEY_LIVE_ISLAND_DISMISSED_KEY = "live_island_dismissed_key"
     }
 }

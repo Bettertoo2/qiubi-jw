@@ -59,7 +59,9 @@ import cn.gdou.edu.timetable.ui.timetable.TimetableScreen
 @Composable
 fun GdouAppRoot(
     viewModel: MainViewModel,
-    openUpdateSignal: Int = 0
+    openUpdateSignal: Int = 0,
+    openTabSignal: Int = 0,
+    requestedTabIndex: Int = 0
 ) {
     val context = LocalContext.current
     val session by viewModel.session.collectAsStateWithLifecycle()
@@ -75,6 +77,7 @@ fun GdouAppRoot(
     val selectedWeek by viewModel.selectedWeek.collectAsStateWithLifecycle()
     val gradeBreakdownState by viewModel.gradeBreakdownState.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val isLiveIslandPreviewActive by viewModel.isLiveIslandPreviewActive.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -96,6 +99,7 @@ fun GdouAppRoot(
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (session.isLoggedIn) {
                     viewModel.maybeAutoRefreshOnForeground()
+                    viewModel.refreshLiveIslandOnForeground()
                 }
                 viewModel.maybeAutoCheckAppUpdateOnForeground(context)
             }
@@ -153,6 +157,11 @@ fun GdouAppRoot(
     }
 
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(openTabSignal) {
+        if (openTabSignal > 0 && requestedTabIndex in 0..3) {
+            currentTab = requestedTabIndex
+        }
+    }
     val tabs = remember {
         listOf(
             CustomNavTab("日程", Icons.Filled.CalendarViewWeek, Icons.Outlined.CalendarViewWeek),
@@ -236,6 +245,7 @@ fun GdouAppRoot(
                     calculatedGpa = calculatedGpa,
                     isSyncing = isSyncing,
                     appUpdateState = appUpdateState,
+                    isLiveIslandPreviewActive = isLiveIslandPreviewActive,
                     bottomBarPadding = measuredBarHeightDp,
                     onManualRefresh = viewModel::manualRefresh,
                     onSetNetworkAccessMode = viewModel::setNetworkAccessMode,
@@ -245,6 +255,14 @@ fun GdouAppRoot(
                     onSetNotifyOnChange = viewModel::setNotifyOnChange,
                     onSetSemesterStartDate = viewModel::setSemesterStartDate,
                     onSetSchedulePreset = viewModel::setSchedulePreset,
+                    onSetLiveIslandEnabled = viewModel::setLiveIslandEnabled,
+                    onSetLiveIslandCourseEnabled = viewModel::setLiveIslandCourseEnabled,
+                    onSetLiveIslandExamEnabled = viewModel::setLiveIslandExamEnabled,
+                    onSetLiveIslandEventEnabled = viewModel::setLiveIslandEventEnabled,
+                    onSetLiveIslandCourseLeadMinutes = viewModel::setLiveIslandCourseLeadMinutes,
+                    onSetLiveIslandExamLeadMinutes = viewModel::setLiveIslandExamLeadMinutes,
+                    onPreviewLiveIsland = viewModel::previewLiveIsland,
+                    onDismissLiveIslandPreview = viewModel::dismissLiveIslandPreview,
                     onSetThemeSeedColor = viewModel::setThemeSeedColor,
                     onSetThemeDarkMode = viewModel::setThemeDarkMode,
                     onSetBottomBarTransparency = viewModel::setBottomBarTransparency,

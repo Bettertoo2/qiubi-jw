@@ -12,6 +12,8 @@ import cn.gdou.edu.timetable.data.remote.GdouHttpClientFactory
 import cn.gdou.edu.timetable.data.remote.GdouJwApiService
 import cn.gdou.edu.timetable.data.remote.PersistentCookieJar
 import cn.gdou.edu.timetable.data.repository.SyncRepository
+import cn.gdou.edu.timetable.worker.LiveIslandNotificationManager
+import cn.gdou.edu.timetable.worker.LiveIslandScheduler
 import cn.gdou.edu.timetable.worker.SyncNotificationHelper
 import cn.gdou.edu.timetable.worker.SyncScheduler
 import cn.gdou.edu.timetable.worker.UpdateCheckScheduler
@@ -27,6 +29,12 @@ class AppContainer(context: Context) {
     val jwApiService: GdouJwApiService = GdouJwApiService(httpClient)
     val appUpdateClient: AppUpdateClient = AppUpdateClient()
     val apkUpdateDownloader: ApkUpdateDownloader = ApkUpdateDownloader(context.applicationContext)
+    val liveIslandScheduler: LiveIslandScheduler = LiveIslandScheduler(
+        appContext = context.applicationContext,
+        database = database,
+        settingsStore = settingsStore,
+        credentialStore = credentialStore
+    )
     val syncRepository: SyncRepository = SyncRepository(
         appContext = context.applicationContext,
         database = database,
@@ -34,7 +42,9 @@ class AppContainer(context: Context) {
         settingsStore = settingsStore,
         cookieJar = cookieJar,
         authClient = authClient,
-        jwApiService = jwApiService
+        jwApiService = jwApiService,
+        onScheduleDataChanged = { liveIslandScheduler.refreshAsync() },
+        onLoggedOut = { liveIslandScheduler.cancelAll() }
     )
     val syncScheduler: SyncScheduler = SyncScheduler(context.applicationContext)
     val updateCheckScheduler: UpdateCheckScheduler = UpdateCheckScheduler(context.applicationContext)
@@ -49,11 +59,15 @@ class GdouApplication : Application() {
         container = AppContainer(this)
         SyncNotificationHelper.ensureChannel(this)
         UpdateNotificationHelper.ensureChannel(this)
+        LiveIslandNotificationManager.ensureChannel(this)
 
         val settings = container.settingsStore.settings.value
         val session = container.credentialStore.sessionState.value
         if (session.isLoggedIn && settings.autoRefreshEnabled) {
             container.syncScheduler.applySchedule(true, settings.refreshIntervalMinutes)
+        }
+        if (session.isLoggedIn && settings.liveIslandEnabled) {
+            container.liveIslandScheduler.refreshAsync()
         }
         container.updateCheckScheduler.applySchedule(
             enabled = settings.autoCheckUpdatesEnabled,

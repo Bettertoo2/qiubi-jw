@@ -25,6 +25,8 @@ import cn.gdou.edu.timetable.data.remote.GradeScoreComponent
 import cn.gdou.edu.timetable.data.remote.SessionExpiredException
 import cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec
 import cn.gdou.edu.timetable.data.repository.RefreshOutcome
+import cn.gdou.edu.timetable.domain.LiveIslandEventKind
+import cn.gdou.edu.timetable.domain.LiveIslandPhase
 import cn.gdou.edu.timetable.ui.exams.CustomExamDraft
 import cn.gdou.edu.timetable.ui.login.WebViewCapturedCookies
 import cn.gdou.edu.timetable.ui.timetable.CustomEventDraft
@@ -102,6 +104,7 @@ class MainViewModel(
     private val appUpdateClient = container.appUpdateClient
     private val apkUpdateDownloader = container.apkUpdateDownloader
     private val updateCheckScheduler = container.updateCheckScheduler
+    private val liveIslandScheduler = container.liveIslandScheduler
 
     val session: StateFlow<SavedSessionInfo> = syncRepo.sessionState
     val settings: StateFlow<AppSettings> = syncRepo.settingsState
@@ -148,6 +151,9 @@ class MainViewModel(
         )
     )
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    private val _isLiveIslandPreviewActive = MutableStateFlow(false)
+    val isLiveIslandPreviewActive: StateFlow<Boolean> = _isLiveIslandPreviewActive.asStateFlow()
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -555,6 +561,7 @@ class MainViewModel(
     fun setSemesterStartDate(isoDate: String) {
         settingsStore.updateSemesterStartDate(isoDate)
         _selectedWeek.value = settings.value.currentWeekNumber()
+        liveIslandScheduler.refreshAsync()
         _snackbarMessages.tryEmit("已更新开学第一周日期：$isoDate")
     }
 
@@ -564,8 +571,81 @@ class MainViewModel(
 
     fun setSchedulePreset(presetId: String) {
         settingsStore.updateSchedulePresetId(presetId)
+        liveIslandScheduler.refreshAsync()
         val name = cn.gdou.edu.timetable.domain.GdouPeriodSchedule.presets.find { it.id == presetId }?.name ?: presetId
         _snackbarMessages.tryEmit("作息时间已切换为：$name")
+    }
+
+    // ---- Live Island (Android 16 Live Updates / Lock-Screen Countdown) ----
+
+    fun setLiveIslandEnabled(enabled: Boolean) {
+        settingsStore.updateLiveIslandEnabled(enabled)
+        if (!enabled) {
+            _isLiveIslandPreviewActive.value = false
+            liveIslandScheduler.cancelAll()
+            _snackbarMessages.tryEmit("已关闭实况灵动岛提醒")
+        } else {
+            liveIslandScheduler.refreshAsync()
+            _snackbarMessages.tryEmit("已开启实况灵动岛提醒，课前/考前将自动上岛")
+        }
+    }
+
+    fun setLiveIslandCourseEnabled(enabled: Boolean) {
+        settingsStore.updateLiveIslandCourseEnabled(enabled)
+        liveIslandScheduler.refreshAsync()
+    }
+
+    fun setLiveIslandExamEnabled(enabled: Boolean) {
+        settingsStore.updateLiveIslandExamEnabled(enabled)
+        liveIslandScheduler.refreshAsync()
+    }
+
+    fun setLiveIslandEventEnabled(enabled: Boolean) {
+        settingsStore.updateLiveIslandEventEnabled(enabled)
+        liveIslandScheduler.refreshAsync()
+    }
+
+    fun setLiveIslandCourseLeadMinutes(minutes: Int) {
+        settingsStore.updateLiveIslandCourseLeadMinutes(minutes)
+        liveIslandScheduler.refreshAsync()
+    }
+
+    fun setLiveIslandExamLeadMinutes(minutes: Int) {
+        settingsStore.updateLiveIslandExamLeadMinutes(minutes)
+        liveIslandScheduler.refreshAsync()
+    }
+
+    fun refreshLiveIslandOnForeground() {
+        _isLiveIslandPreviewActive.value = liveIslandScheduler.isPreviewActive()
+        if (session.value.isLoggedIn && settings.value.liveIslandEnabled) {
+            liveIslandScheduler.refreshAsync()
+        }
+    }
+
+    fun previewLiveIsland(kind: LiveIslandEventKind, phase: LiveIslandPhase) {
+        val result = liveIslandScheduler.showPreview(kind, phase)
+        _isLiveIslandPreviewActive.value = result.posted
+        val label = when {
+            kind == LiveIslandEventKind.EXAM -> "考试实况"
+            phase == LiveIslandPhase.IN_PROGRESS -> "课中进度"
+            else -> "上课倒计时"
+        }
+        val msg = when {
+            !result.posted -> "未获得通知权限，请先允许应用发送通知"
+            result.usedNativeAndroid16Style && result.canPostPromoted ->
+                "已发送「$label」至系统原生灵动岛 / 流体云（2分钟后自动收起）"
+            result.usedNativeAndroid16Style ->
+                "已发送「$label」通知；如需登上顶部胶囊，请点击卡片上方「开启系统实况 / 灵动岛权限」"
+            else ->
+                "已发送「$label」至锁屏与通知栏实时倒计时（2分钟后自动收起）"
+        }
+        _snackbarMessages.tryEmit(msg)
+    }
+
+    fun dismissLiveIslandPreview() {
+        liveIslandScheduler.dismissPreview()
+        _isLiveIslandPreviewActive.value = false
+        _snackbarMessages.tryEmit("已收起实况预览")
     }
 
     fun setThemeSeedColor(argb: Long) {
@@ -1016,10 +1096,10 @@ class MainViewModel(
     fun sendTestUpdatePush(context: Context) {
         val appCtx = context.applicationContext
         val sample = AppUpdateInfo(
-            versionName = "1.2.0",
+            versionName = "1.3.0",
             versionCode = BuildConfig.VERSION_CODE + 1,
-            releaseTitle = "啾比教务 v1.2.0 更新推送预览",
-            changelog = "• 新增 GitHub Releases 自动版本检测与系统推送通知\n• 支持应用内进度下载与一键安装新版本 APK\n• 支持直连 / 校外 WebVPN 智能通道自动切换\n• 持续优化课表、考试与成绩查询体验",
+            releaseTitle = "啾比教务 v1.3.0 更新推送预览",
+            changelog = "• 新增 Android 16 原生实况灵动岛（上课 / 考试 / 日程实时进度与倒计时）\n• 支持自定义上课与考试的提前弹出分钟数\n• 支持直连 / 校外 WebVPN 智能通道自动切换\n• 持续优化课表、考试与成绩查询体验",
             publishedAt = java.time.LocalDate.now().toString(),
             apkSizeBytes = 15L * 1024L * 1024L,
             sourceLabel = settings.value.updateRepoSpec.ifBlank { "测试预览" },
