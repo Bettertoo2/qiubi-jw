@@ -96,7 +96,9 @@ class SyncRepository(
     fun observeSyncLogs(): Flow<List<SyncLogEntity>> = database.syncLogDao().observeRecentLogs()
 
     fun getSavedUsername(): String = credentialStore.getUsername()
+    fun getSavedPassword(): String = credentialStore.getSavedPassword()
     fun hasSavedPassword(): Boolean = credentialStore.hasSavedPassword()
+    fun clearSavedPasswordOnly() = credentialStore.clearSavedPasswordOnly()
 
     /**
      * Returns true when the device is currently on cellular data only (no Wi-Fi, Ethernet, or system VPN),
@@ -123,12 +125,13 @@ class SyncRepository(
     }
 
     private fun resolveLoginChannelOrder(existingForm: CasLoginFormState?): List<Boolean> {
-        val mode = settingsStore.settings.value.networkAccessMode
-        return when (mode) {
+        val s = settingsStore.settings.value
+        return when (s.networkAccessMode) {
             AppSettings.ACCESS_MODE_DIRECT -> listOf(false)
             AppSettings.ACCESS_MODE_WEBVPN -> listOf(true)
             else -> {
-                val firstWebVpn = existingForm?.viaWebVpn ?: isCellularOnlyNetwork()
+                val firstWebVpn = existingForm?.viaWebVpn
+                    ?: (isCellularOnlyNetwork() || s.isActiveChannelWebVpn)
                 listOf(firstWebVpn, !firstWebVpn)
             }
         }
@@ -265,7 +268,10 @@ class SyncRepository(
         ssoTicketUrl: String? = null,
         webvpnCookieHeader: String? = null,
         viaWebVpn: Boolean = false,
-        resolvedJwBaseUrl: String? = null
+        resolvedJwBaseUrl: String? = null,
+        capturedUsername: String = "",
+        capturedPassword: String = "",
+        rememberPassword: Boolean = true
     ): RefreshOutcome {
         val wasAlreadyLoggedIn = credentialStore.sessionState.value.isLoggedIn
         // Clear any leftover OkHttp session cookies so fresh WebView cookies never collide with stale ones
@@ -342,15 +348,21 @@ class SyncRepository(
             triggerType = "LOGIN",
             autoDetectCurrentTerm = true,
             allowPendingLogin = true,
-            pendingUsername = credentialStore.getUsername(),
+            pendingUsername = capturedUsername.trim().ifBlank { credentialStore.getUsername() },
             overrideJwBaseUrl = targetJwBaseUrl
         )
         when (outcome) {
             is RefreshOutcome.Success -> {
                 settingsStore.updateActiveJwBaseUrl(targetJwBaseUrl)
                 val detectedStudentId = database.profileDao().getProfileOnce()?.studentId.orEmpty()
-                val usernameHint = detectedStudentId.ifBlank { credentialStore.getUsername() }
-                credentialStore.markWebLoginSuccess(usernameHint)
+                val usernameHint = detectedStudentId
+                    .ifBlank { capturedUsername.trim() }
+                    .ifBlank { credentialStore.getUsername() }
+                credentialStore.markWebLoginSuccess(
+                    usernameHint = usernameHint,
+                    passwordToSave = capturedPassword,
+                    rememberPassword = rememberPassword
+                )
             }
             is RefreshOutcome.Failure -> {
                 if (!wasAlreadyLoggedIn && outcome.requiresRelogin) {
@@ -631,24 +643,41 @@ class SyncRepository(
             }
             return result
         } catch (io: IOException) {
-            // If Direct failed due to off-campus/5G firewall in AUTO mode, seamlessly switch to WebVPN!
-            if (accessMode == AppSettings.ACCESS_MODE_AUTO && !initialIsWebVpn) {
-                // 1. Reuse active WebVPN ticket if already present in CookieJar
-                if (cookieJar.hasCookieForHost(WengineWebVpnCodec.WEBVPN_HOST)) {
-                    val enterRes = authClient.enterJwViaWebVpn()
-                    if (enterRes is CasLoginResult.Success) {
-                        settingsStore.updateActiveJwBaseUrl(enterRes.jwBaseUrl)
-                        return block(studentId, enterRes.jwBaseUrl)
+            if (accessMode == AppSettings.ACCESS_MODE_AUTO) {
+                val savedPwd = credentialStore.getSavedPassword()
+                if (!initialIsWebVpn) {
+                    // Direct failed (e.g. cellular / off-campus Wi-Fi): try active WebVPN ticket, then auto-relogin via WebVPN
+                    if (cookieJar.hasCookieForHost(WengineWebVpnCodec.WEBVPN_HOST)) {
+                        val enterRes = authClient.enterJwViaWebVpn()
+                        if (enterRes is CasLoginResult.Success) {
+                            try {
+                                settingsStore.updateActiveJwBaseUrl(enterRes.jwBaseUrl)
+                                return block(studentId, enterRes.jwBaseUrl)
+                            } catch (_: SessionExpiredException) {
+                                // Fall through to silent credential re-login below
+                            }
+                        }
+                    }
+                    if (studentId.isNotBlank() && savedPwd.isNotBlank()) {
+                        val relogin = reloginWithChannels(studentId, savedPwd, listOf(true))
+                        settingsStore.updateActiveJwBaseUrl(relogin.jwBaseUrl)
+                        return block(studentId, relogin.jwBaseUrl)
+                    }
+                    throw SessionExpiredException("校园直连不可用（可能处于流量/校外网络），请保存账号密码或使用校外 WebVPN 登录")
+                } else {
+                    // WebVPN encountered network error: try Direct campus channel before giving up
+                    try {
+                        val directRes = block(studentId, GdouJwApiService.BASE_URL)
+                        settingsStore.updateActiveJwBaseUrl(GdouJwApiService.BASE_URL)
+                        return directRes
+                    } catch (_: Exception) {
+                        if (studentId.isNotBlank() && savedPwd.isNotBlank()) {
+                            val relogin = reloginWithChannels(studentId, savedPwd, listOf(false, true))
+                            settingsStore.updateActiveJwBaseUrl(relogin.jwBaseUrl)
+                            return block(studentId, relogin.jwBaseUrl)
+                        }
                     }
                 }
-                // 2. Otherwise silently re-authenticate through WebVPN with locally encrypted password
-                val savedPwd = credentialStore.getSavedPassword()
-                if (studentId.isNotBlank() && savedPwd.isNotBlank()) {
-                    val relogin = reloginWithChannels(studentId, savedPwd, listOf(true))
-                    settingsStore.updateActiveJwBaseUrl(relogin.jwBaseUrl)
-                    return block(studentId, relogin.jwBaseUrl)
-                }
-                throw SessionExpiredException("校园直连不可用（可能处于手机流量/校外网络），请使用校外 WebVPN 网页重登")
             }
             throw io
         } catch (expired: SessionExpiredException) {
@@ -656,8 +685,12 @@ class SyncRepository(
             if (initialIsWebVpn && cookieJar.hasCookieForHost(WengineWebVpnCodec.WEBVPN_HOST)) {
                 val quickEnter = authClient.enterJwViaWebVpn()
                 if (quickEnter is CasLoginResult.Success) {
-                    settingsStore.updateActiveJwBaseUrl(quickEnter.jwBaseUrl)
-                    return block(studentId, quickEnter.jwBaseUrl)
+                    try {
+                        settingsStore.updateActiveJwBaseUrl(quickEnter.jwBaseUrl)
+                        return block(studentId, quickEnter.jwBaseUrl)
+                    } catch (_: SessionExpiredException) {
+                        // Ticket expired too; fall through to silent credential re-login
+                    }
                 }
             }
 
@@ -665,9 +698,9 @@ class SyncRepository(
             val savedPwd = credentialStore.getSavedPassword()
             if (studentId.isBlank() || savedPwd.isBlank()) {
                 val hint = if (initialIsWebVpn) {
-                    "校外 WebVPN 登录态已失效，请重新输入密码或网页登录"
+                    "校外 WebVPN 登录态已失效，请在「我的」保存账号密码以启用自动登录与同步"
                 } else {
-                    "登录态已失效，请重新输入密码或网页登录"
+                    "登录态已失效，请在「我的」保存账号密码以启用自动登录与同步"
                 }
                 throw SessionExpiredException(hint)
             }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class SavedSessionInfo(
     val username: String = "",
     val rememberPassword: Boolean = true,
+    val hasSavedPassword: Boolean = false,
     val isLoggedIn: Boolean = false,
     val isDemoMode: Boolean = false
 )
@@ -23,6 +24,7 @@ class SecureCredentialStore(context: Context) {
     private fun readSessionInfo(): SavedSessionInfo = SavedSessionInfo(
         username = prefs.getString(KEY_USERNAME, "") ?: "",
         rememberPassword = prefs.getBoolean(KEY_REMEMBER_PASSWORD, true),
+        hasSavedPassword = hasSavedPassword(),
         isLoggedIn = prefs.getBoolean(KEY_IS_LOGGED_IN, false),
         isDemoMode = prefs.getBoolean(KEY_IS_DEMO_MODE, false)
     )
@@ -43,13 +45,34 @@ class SecureCredentialStore(context: Context) {
         _sessionState.value = readSessionInfo()
     }
 
-    fun markWebLoginSuccess(usernameHint: String) {
+    fun markWebLoginSuccess(
+        usernameHint: String,
+        passwordToSave: String = "",
+        rememberPassword: Boolean = true
+    ) {
+        val encryptedPwd = if (rememberPassword && passwordToSave.isNotEmpty()) {
+            runCatching { KeystoreCrypto.encrypt(passwordToSave) }.getOrDefault("")
+        } else {
+            ""
+        }
         prefs.edit()
             .apply {
                 if (usernameHint.isNotBlank()) putString(KEY_USERNAME, usernameHint.trim())
+                if (encryptedPwd.isNotEmpty()) {
+                    putString(KEY_PASSWORD_ENC, encryptedPwd)
+                    putBoolean(KEY_REMEMBER_PASSWORD, true)
+                }
             }
             .putBoolean(KEY_IS_LOGGED_IN, true)
             .putBoolean(KEY_IS_DEMO_MODE, false)
+            .apply()
+        _sessionState.value = readSessionInfo()
+    }
+
+    fun clearSavedPasswordOnly() {
+        prefs.edit()
+            .remove(KEY_PASSWORD_ENC)
+            .putBoolean(KEY_REMEMBER_PASSWORD, false)
             .apply()
         _sessionState.value = readSessionInfo()
     }

@@ -79,6 +79,12 @@ enum class ApkDownloadStage {
     ERROR
 }
 
+data class AutoLoginCredentialDialogState(
+    val show: Boolean = false,
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null
+)
+
 data class AppUpdateUiState(
     val isChecking: Boolean = false,
     val availableUpdate: AppUpdateInfo? = null,
@@ -133,10 +139,14 @@ class MainViewModel(
     private val _loginUiState = MutableStateFlow(
         LoginUiState(
             username = syncRepo.getSavedUsername(),
+            password = syncRepo.getSavedPassword(),
             rememberPassword = session.value.rememberPassword
         )
     )
     val loginUiState: StateFlow<LoginUiState> = _loginUiState.asStateFlow()
+
+    private val _autoLoginDialogState = MutableStateFlow(AutoLoginCredentialDialogState())
+    val autoLoginDialogState: StateFlow<AutoLoginCredentialDialogState> = _autoLoginDialogState.asStateFlow()
 
     private val _selectedWeek = MutableStateFlow(settings.value.currentWeekNumber())
     val selectedWeek: StateFlow<Int> = _selectedWeek.asStateFlow()
@@ -160,9 +170,114 @@ class MainViewModel(
 
     private var lastAutoForegroundAttemptMs = 0L
     private var lastUpdateAutoCheckMs = 0L
+    private var attemptedStartupAutoLogin = false
     private var gradeBreakdownJob: Job? = null
     private var captchaCheckJob: Job? = null
     private var apkDownloadJob: Job? = null
+
+    init {
+        if (!session.value.isLoggedIn &&
+            syncRepo.getSavedUsername().isNotBlank() &&
+            syncRepo.hasSavedPassword()
+        ) {
+            attemptedStartupAutoLogin = true
+            submitLogin()
+        }
+    }
+
+    fun getWebLoginPrefillUsername(): String =
+        _loginUiState.value.username.trim().ifBlank { syncRepo.getSavedUsername() }
+
+    fun getWebLoginPrefillPassword(): String =
+        _loginUiState.value.password.ifEmpty { syncRepo.getSavedPassword() }
+
+    fun openAutoLoginCredentialDialog() {
+        _autoLoginDialogState.value = AutoLoginCredentialDialogState(
+            show = true,
+            isSubmitting = false,
+            errorMessage = null
+        )
+    }
+
+    fun dismissAutoLoginCredentialDialog() {
+        if (_autoLoginDialogState.value.isSubmitting) return
+        _autoLoginDialogState.value = AutoLoginCredentialDialogState()
+    }
+
+    fun saveAutoLoginCredentialsAndSync(username: String, password: String) {
+        val trimmedUser = username.trim()
+        if (trimmedUser.isBlank() || password.isEmpty()) {
+            _autoLoginDialogState.update { it.copy(errorMessage = "请输入学号和统一身份认证密码") }
+            return
+        }
+        if (_autoLoginDialogState.value.isSubmitting) return
+
+        viewModelScope.launch {
+            _autoLoginDialogState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            when (val res = syncRepo.loginWithCredentials(
+                username = trimmedUser,
+                password = password,
+                captcha = "",
+                rememberPassword = true,
+                existingForm = null
+            )) {
+                is CasLoginResult.Success -> {
+                    _autoLoginDialogState.value = AutoLoginCredentialDialogState()
+                    applyCurrentAutoSyncSchedule()
+                    _selectedWeek.value = settings.value.currentWeekNumber()
+                    _snackbarMessages.tryEmit(
+                        if (res.viaWebVpn) "已加密保存账号密码，并通过校外 WebVPN 同步成功"
+                        else "已加密保存账号密码，并完成教务数据同步"
+                    )
+                }
+
+                is CasLoginResult.MfaRequired -> {
+                    _autoLoginDialogState.value = AutoLoginCredentialDialogState()
+                    _loginUiState.update {
+                        it.copy(
+                            username = trimmedUser,
+                            password = password,
+                            rememberPassword = true,
+                            showWebLogin = true,
+                            webLoginUrl = res.mfaUrl,
+                            webLoginUseWebVpn = res.viaWebVpn,
+                            webLoginSeedCookies = syncRepo.exportCookiesForWebView(),
+                            formState = null,
+                            needCaptcha = false,
+                            captcha = "",
+                            captchaBytes = null,
+                            errorMessage = null
+                        )
+                    }
+                    _snackbarMessages.tryEmit("需完成一次多因子认证，认证通过后将自动保存密码并同步")
+                }
+
+                is CasLoginResult.CaptchaRequired -> {
+                    _autoLoginDialogState.value = AutoLoginCredentialDialogState()
+                    _loginUiState.update {
+                        it.copy(
+                            username = trimmedUser,
+                            password = password,
+                            rememberPassword = true
+                        )
+                    }
+                    openWebLogin(forceWebVpn = res.nextFormState.viaWebVpn)
+                    _snackbarMessages.tryEmit("教务系统要求验证码，已在网页登录页自动填入账号密码")
+                }
+
+                is CasLoginResult.Failure -> {
+                    _autoLoginDialogState.update {
+                        it.copy(isSubmitting = false, errorMessage = res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearSavedAutoLoginPassword() {
+        syncRepo.clearSavedPasswordOnly()
+        _snackbarMessages.tryEmit("已清除本地保存的自动登录密码")
+    }
 
     fun onUsernameChanged(value: String) {
         if (value == _loginUiState.value.username) return
@@ -408,6 +523,13 @@ class MainViewModel(
 
     fun onWebViewLoginSucceeded(cookies: WebViewCapturedCookies) {
         captchaCheckJob?.cancel()
+        val pendingUser = cookies.capturedUsername.trim()
+            .ifBlank { _loginUiState.value.username.trim() }
+            .ifBlank { syncRepo.getSavedUsername() }
+        val pendingPwd = cookies.capturedPassword
+            .ifEmpty { _loginUiState.value.password }
+            .ifEmpty { syncRepo.getSavedPassword() }
+        val shouldRemember = _loginUiState.value.rememberPassword || session.value.rememberPassword
         viewModelScope.launch {
             _loginUiState.update {
                 it.copy(
@@ -430,7 +552,10 @@ class MainViewModel(
                 ssoTicketUrl = cookies.ssoTicketUrl,
                 webvpnCookieHeader = cookies.webvpnCookies,
                 viaWebVpn = cookies.viaWebVpn,
-                resolvedJwBaseUrl = cookies.resolvedJwBaseUrl
+                resolvedJwBaseUrl = cookies.resolvedJwBaseUrl,
+                capturedUsername = pendingUser,
+                capturedPassword = pendingPwd,
+                rememberPassword = shouldRemember
             )) {
                 is RefreshOutcome.Success -> {
                     _loginUiState.update {
@@ -443,9 +568,10 @@ class MainViewModel(
                     }
                     applyCurrentAutoSyncSchedule()
                     _selectedWeek.value = settings.value.currentWeekNumber()
+                    val savedPwdHint = if (syncRepo.hasSavedPassword()) "（已本地加密保存密码用于自动同步）" else ""
                     _snackbarMessages.tryEmit(
-                        if (cookies.viaWebVpn) "校外 WebVPN 认证成功：${outcome.diff.summary}"
-                        else "网页认证成功：${outcome.diff.summary}"
+                        if (cookies.viaWebVpn) "校外 WebVPN 认证成功：${outcome.diff.summary}$savedPwdHint"
+                        else "网页认证成功：${outcome.diff.summary}$savedPwdHint"
                     )
                 }
                 is RefreshOutcome.Failure -> {
@@ -479,7 +605,15 @@ class MainViewModel(
                     _snackbarMessages.tryEmit(outcome.diff.summary)
                 }
                 is RefreshOutcome.Failure -> {
-                    _snackbarMessages.tryEmit(outcome.message)
+                    if (outcome.requiresRelogin && !session.value.hasSavedPassword && !session.value.isDemoMode) {
+                        _autoLoginDialogState.value = AutoLoginCredentialDialogState(
+                            show = true,
+                            isSubmitting = false,
+                            errorMessage = outcome.message
+                        )
+                    } else {
+                        _snackbarMessages.tryEmit(outcome.message)
+                    }
                 }
             }
         }

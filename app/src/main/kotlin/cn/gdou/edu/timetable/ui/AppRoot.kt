@@ -77,6 +77,7 @@ fun GdouAppRoot(
     val selectedWeek by viewModel.selectedWeek.collectAsStateWithLifecycle()
     val gradeBreakdownState by viewModel.gradeBreakdownState.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val autoLoginDialogState by viewModel.autoLoginDialogState.collectAsStateWithLifecycle()
     val isLiveIslandPreviewActive by viewModel.isLiveIslandPreviewActive.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -126,6 +127,8 @@ fun GdouAppRoot(
             initialUrl = loginState.webLoginUrl,
             isWebVpnMode = loginState.webLoginUseWebVpn,
             seedCookies = loginState.webLoginSeedCookies,
+            prefillUsername = viewModel.getWebLoginPrefillUsername(),
+            prefillPassword = viewModel.getWebLoginPrefillPassword(),
             onBack = viewModel::closeWebLogin,
             onLoginCaptured = viewModel::onWebViewLoginSucceeded
         )
@@ -245,9 +248,14 @@ fun GdouAppRoot(
                     calculatedGpa = calculatedGpa,
                     isSyncing = isSyncing,
                     appUpdateState = appUpdateState,
+                    autoLoginDialogState = autoLoginDialogState,
                     isLiveIslandPreviewActive = isLiveIslandPreviewActive,
                     bottomBarPadding = measuredBarHeightDp,
                     onManualRefresh = viewModel::manualRefresh,
+                    onOpenAutoLoginCredentialDialog = viewModel::openAutoLoginCredentialDialog,
+                    onDismissAutoLoginCredentialDialog = viewModel::dismissAutoLoginCredentialDialog,
+                    onSaveAutoLoginCredentialsAndSync = viewModel::saveAutoLoginCredentialsAndSync,
+                    onClearSavedAutoLoginPassword = viewModel::clearSavedAutoLoginPassword,
                     onSetNetworkAccessMode = viewModel::setNetworkAccessMode,
                     onSetAutoRefresh = viewModel::setAutoRefreshEnabled,
                     onSetIntervalMinutes = viewModel::setRefreshIntervalMinutes,

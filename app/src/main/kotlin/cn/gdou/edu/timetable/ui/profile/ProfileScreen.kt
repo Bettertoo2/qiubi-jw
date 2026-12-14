@@ -25,16 +25,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,8 +51,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -55,6 +62,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +90,7 @@ import cn.gdou.edu.timetable.domain.GdouPeriodSchedule
 import cn.gdou.edu.timetable.domain.LiveIslandEventKind
 import cn.gdou.edu.timetable.domain.LiveIslandPhase
 import cn.gdou.edu.timetable.ui.AppUpdateUiState
+import cn.gdou.edu.timetable.ui.AutoLoginCredentialDialogState
 import cn.gdou.edu.timetable.ui.MainViewModel
 import cn.gdou.edu.timetable.ui.components.UpdateSourceConfigDialog
 import cn.gdou.edu.timetable.ui.theme.AccentDanger
@@ -103,9 +116,14 @@ fun ProfileScreen(
     calculatedGpa: Double,
     isSyncing: Boolean,
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    autoLoginDialogState: AutoLoginCredentialDialogState = AutoLoginCredentialDialogState(),
     isLiveIslandPreviewActive: Boolean = false,
     bottomBarPadding: Dp = 0.dp,
     onManualRefresh: () -> Unit,
+    onOpenAutoLoginCredentialDialog: () -> Unit = {},
+    onDismissAutoLoginCredentialDialog: () -> Unit = {},
+    onSaveAutoLoginCredentialsAndSync: (String, String) -> Unit = { _, _ -> },
+    onClearSavedAutoLoginPassword: () -> Unit = {},
     onSetNetworkAccessMode: (String) -> Unit = {},
     onSetAutoRefresh: (Boolean) -> Unit,
     onSetIntervalMinutes: (Long) -> Unit,
@@ -488,6 +506,89 @@ fun ProfileScreen(
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(if (isSyncing) "正在同步并替换本地数据..." else "立即手动刷新（新数据替换旧数据）")
+                        }
+
+                        if (!session.isDemoMode) {
+                            Surface(
+                                color = if (session.hasSavedPassword) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Security,
+                                                contentDescription = null,
+                                                tint = if (session.hasSavedPassword) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.error
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (session.hasSavedPassword) {
+                                                    "自动登录凭据已加密保存"
+                                                } else {
+                                                    "未保存密码 · 无法自动登录与同步"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (session.hasSavedPassword) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onErrorContainer
+                                                }
+                                            )
+                                        }
+                                        if (session.hasSavedPassword) {
+                                            TextButton(onClick = onOpenAutoLoginCredentialDialog) {
+                                                Text("修改")
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = if (session.hasSavedPassword) {
+                                            "账号密码已通过 Android Keystore 加密仅存本机，会话过期或切换 Wi-Fi / 流量时将自动重登并同步。"
+                                        } else {
+                                            "之前通过网页/多因子登录未保存密码，登录态过期后会出现同步失败。点击下方保存一次账号密码即可自动登录并同步。"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (session.hasSavedPassword) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        }
+                                    )
+                                    if (!session.hasSavedPassword) {
+                                        Button(
+                                            onClick = onOpenAutoLoginCredentialDialog,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("保存账号密码并立即自动同步")
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -1027,6 +1128,115 @@ fun ProfileScreen(
         ) {
             DatePicker(state = datePickerState)
         }
+    }
+
+    if (autoLoginDialogState.show) {
+        val defaultUser = remember(profile?.studentId, session.username) {
+            profile?.studentId?.ifBlank { session.username } ?: session.username
+        }
+        var inputUser by remember(autoLoginDialogState.show, defaultUser) { mutableStateOf(defaultUser) }
+        var inputPass by remember(autoLoginDialogState.show) { mutableStateOf("") }
+        var passVisible by remember(autoLoginDialogState.show) { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = onDismissAutoLoginCredentialDialog,
+            title = { Text("本地保存自动登录账号密码") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "密码仅通过 Android Keystore AES-GCM 加密保存在本机，会话过期或切换 Wi-Fi / 手机流量时自动静默重登并同步课表、考试和成绩。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = inputUser,
+                        onValueChange = { inputUser = it },
+                        label = { Text("学号 / 统一认证账号") },
+                        leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
+                        singleLine = true,
+                        enabled = !autoLoginDialogState.isSubmitting,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Next
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = inputPass,
+                        onValueChange = { inputPass = it },
+                        label = { Text("统一身份认证密码") },
+                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { passVisible = !passVisible }) {
+                                Icon(
+                                    imageVector = if (passVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (passVisible) "隐藏密码" else "显示密码"
+                                )
+                            }
+                        },
+                        visualTransformation = if (passVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !autoLoginDialogState.isSubmitting,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!autoLoginDialogState.errorMessage.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = autoLoginDialogState.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    if (session.hasSavedPassword) {
+                        TextButton(
+                            onClick = {
+                                onClearSavedAutoLoginPassword()
+                                onDismissAutoLoginCredentialDialog()
+                            },
+                            enabled = !autoLoginDialogState.isSubmitting
+                        ) {
+                            Text("清除本机已保存密码", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onSaveAutoLoginCredentialsAndSync(inputUser, inputPass) },
+                    enabled = !autoLoginDialogState.isSubmitting
+                ) {
+                    if (autoLoginDialogState.isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("验证并同步中…")
+                    } else {
+                        Text("保存并立即同步")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissAutoLoginCredentialDialog,
+                    enabled = !autoLoginDialogState.isSubmitting
+                ) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     if (showClearCacheConfirm) {

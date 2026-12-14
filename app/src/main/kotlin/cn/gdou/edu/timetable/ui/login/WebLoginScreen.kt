@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -94,8 +95,23 @@ data class WebViewCapturedCookies(
     val ssoTicketUrl: String? = null,
     val webvpnCookies: String? = null,
     val viaWebVpn: Boolean = false,
-    val resolvedJwBaseUrl: String? = null
+    val resolvedJwBaseUrl: String? = null,
+    val capturedUsername: String = "",
+    val capturedPassword: String = ""
 )
+
+private class WebCasCredentialCaptureBridge(
+    private val onCredentialsObserved: (username: String, password: String) -> Unit
+) {
+    @JavascriptInterface
+    fun onFormCredentials(username: String?, password: String?) {
+        val u = username?.trim().orEmpty()
+        val p = password.orEmpty()
+        if (u.isNotBlank() || p.isNotEmpty()) {
+            onCredentialsObserved(u, p)
+        }
+    }
+}
 
 internal fun isJwSsoTicketUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
@@ -120,12 +136,16 @@ fun WebLoginScreen(
     initialUrl: String = GdouCasAuthClient.CAS_LOGIN_URL,
     isWebVpnMode: Boolean = WengineWebVpnCodec.isWebVpnUrl(initialUrl),
     seedCookies: List<Pair<String, String>> = emptyList(),
+    prefillUsername: String = "",
+    prefillPassword: String = "",
     onBack: () -> Unit,
     onLoginCaptured: (WebViewCapturedCookies) -> Unit
 ) {
     var progress by remember { mutableIntStateOf(0) }
     var isWaitingInitialLoad by remember { mutableStateOf(true) }
     var captured by remember { mutableStateOf(false) }
+    var observedUsername by remember { mutableStateOf(prefillUsername.trim()) }
+    var observedPassword by remember { mutableStateOf(prefillPassword) }
     var useWebVpn by remember { mutableStateOf(isWebVpnMode || WengineWebVpnCodec.isWebVpnUrl(initialUrl)) }
     var autoJumpedToJwFromPortal by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(false) }
@@ -217,7 +237,9 @@ fun WebLoginScreen(
                 ssoTicketUrl = ssoTicketUrl,
                 webvpnCookies = webvpnCookies,
                 viaWebVpn = isVpn,
-                resolvedJwBaseUrl = resolvedBase
+                resolvedJwBaseUrl = resolvedBase,
+                capturedUsername = observedUsername,
+                capturedPassword = observedPassword
             )
         )
     }
@@ -772,6 +794,13 @@ fun WebLoginScreen(
                             )
                             mainWebView = this
                             configureCommonSettings(this, desktopMode)
+                            addJavascriptInterface(
+                                WebCasCredentialCaptureBridge { u, p ->
+                                    if (u.isNotBlank()) observedUsername = u
+                                    if (p.isNotEmpty()) observedPassword = p
+                                },
+                                "QiubiAuthCapture"
+                            )
                             clearCache(true)
                             clearFormData()
                             clearHistory()
@@ -817,7 +846,11 @@ fun WebLoginScreen(
                                         currentUrl = url
                                     }
                                     // Guard against zero-height vh collapse on mobile MFA pages (direct or WebVPN)
+                                    // and attach official CAS form listener so credentials typed here can be
+                                    // encrypted locally upon confirmed login success for seamless auto-sync.
                                     if (WengineWebVpnCodec.isAnyAuthServerUrl(url)) {
+                                        val safePrefillUser = org.json.JSONObject.quote(prefillUsername.trim())
+                                        val safePrefillPass = org.json.JSONObject.quote(prefillPassword)
                                         view?.evaluateJavascript(
                                             """
                                             (function(){
@@ -832,6 +865,38 @@ fun WebLoginScreen(
                                                 ct.style.maxHeight = 'none';
                                                 ct.style.height = 'auto';
                                               }
+                                              try {
+                                                var uEl = document.querySelector('input#username, input[name="username"]');
+                                                var pEl = document.querySelector('input#passwordText, input#password, input[type="password"]');
+                                                if (uEl && !uEl.value && $safePrefillUser) {
+                                                  uEl.value = $safePrefillUser;
+                                                  uEl.dispatchEvent(new Event('input', { bubbles: true }));
+                                                }
+                                                if (pEl && !pEl.value && $safePrefillPass) {
+                                                  pEl.value = $safePrefillPass;
+                                                  pEl.dispatchEvent(new Event('input', { bubbles: true }));
+                                                }
+                                                var pushCreds = function(fromSubmit) {
+                                                  if (!window.QiubiAuthCapture) return;
+                                                  var u = uEl ? (uEl.value || '') : '';
+                                                  var p = pEl ? (pEl.value || '') : '';
+                                                  if (fromSubmit && p.length > 48 && /^[A-Za-z0-9+/=]+$/.test(p)) {
+                                                    p = '';
+                                                  }
+                                                  if (u || p) window.QiubiAuthCapture.onFormCredentials(u, p);
+                                                };
+                                                if (uEl && !uEl.__qiubiHooked) {
+                                                  uEl.__qiubiHooked = true;
+                                                  uEl.addEventListener('input', function(){ pushCreds(false); }, true);
+                                                  uEl.addEventListener('change', function(){ pushCreds(false); }, true);
+                                                }
+                                                if (pEl && !pEl.__qiubiHooked) {
+                                                  pEl.__qiubiHooked = true;
+                                                  pEl.addEventListener('input', function(){ pushCreds(false); }, true);
+                                                  pEl.addEventListener('change', function(){ pushCreds(false); }, true);
+                                                }
+                                                document.addEventListener('submit', function(){ pushCreds(true); }, true);
+                                              } catch (e) {}
                                             })();
                                             """.trimIndent(),
                                             null
