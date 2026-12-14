@@ -137,8 +137,9 @@ class LiveIslandScheduleResolverTest {
         assertEquals(LiveIslandPhase.UPCOMING, upcoming.phase)
         assertEquals(15, upcoming.remainingMinutes)
         assertTrue(upcoming.progressPercent in 1..30)
-        assertTrue(upcoming.shortCriticalText.length <= 10)
-        assertTrue(upcoming.notificationTitle.contains("即将上课"))
+        assertTrue("shortCriticalText should include room: ${upcoming.shortCriticalText}", upcoming.shortCriticalText.contains("主楼302"))
+        assertTrue(upcoming.notificationTitle.contains("主楼302"))
+        assertEquals("即将上课", upcoming.phaseLabel)
 
         // During class at 08:50: IN_PROGRESS phase, progress inside 30..100
         val duringClass = ZonedDateTime.of(LocalDate.of(2026, 9, 7), LocalTime.of(8, 50), zone)
@@ -156,7 +157,8 @@ class LiveIslandScheduleResolverTest {
         assertEquals(LiveIslandPhase.IN_PROGRESS, active!!.phase)
         assertEquals(55, active.remainingMinutes)
         assertTrue(active.progressPercent in 31..99)
-        assertTrue(active.notificationTitle.contains("正在上课"))
+        assertEquals("正在上课", active.phaseLabel)
+        assertTrue(active.notificationTitle.contains("主楼302"))
 
         // Right after class ends at 09:46: auto-dismissed (null active event)
         val afterClass = ZonedDateTime.of(LocalDate.of(2026, 9, 7), LocalTime.of(9, 46), zone)
@@ -259,20 +261,29 @@ class LiveIslandScheduleResolverTest {
     }
 
     @Test
-    fun previewEvents_haveValidProgressAndCompactPillText() {
+    fun previewEvents_includeClassroomAndCompactPillText() {
+        assertEquals("广学302", LiveIslandScheduleResolver.compactLocationForPill("湖光校区 广学楼 302"))
+        assertEquals("主楼A201", LiveIslandScheduleResolver.compactLocationForPill("主教学楼 A201"))
+        assertEquals("钟海02018", LiveIslandScheduleResolver.compactLocationForPill("钟海楼 02018"))
+
         for (kind in LiveIslandEventKind.entries) {
             for (phase in LiveIslandPhase.entries) {
                 val preview = LiveIslandScheduleResolver.buildPreviewEvent(kind, phase)
-                assertTrue(preview.progressPercent in 0..100)
+                assertTrue(preview.progressPercent in 1..99)
                 assertTrue(preview.shortCriticalText.isNotBlank())
-                assertTrue("shortCriticalText too long: ${preview.shortCriticalText}", preview.shortCriticalText.length <= 6)
-                assertTrue(preview.notificationTitle.isNotBlank())
+                assertTrue("shortCriticalText too long: ${preview.shortCriticalText}", preview.shortCriticalText.length <= 12)
+                assertTrue("classroom missing from title: ${preview.notificationTitle}", preview.notificationTitle.contains(preview.location))
+                if (kind == LiveIslandEventKind.COURSE) {
+                    assertTrue("classroom missing from pill: ${preview.shortCriticalText}", preview.shortCriticalText.contains("广学302"))
+                } else if (kind == LiveIslandEventKind.EXAM) {
+                    assertTrue("exam room missing from pill: ${preview.shortCriticalText}", preview.shortCriticalText.contains("主楼A201"))
+                }
             }
         }
     }
 
     @Test
-    fun hyperOsFocusPayloadJson_isValidProtocol3AndUnderByteLimit() {
+    fun hyperOsFocusPayloadJson_isValidProtocol3WithProgressAndNoTimer() {
         val json = Json { ignoreUnknownKeys = true }
         for (kind in LiveIslandEventKind.entries) {
             val event = LiveIslandScheduleResolver.buildPreviewEvent(kind, LiveIslandPhase.UPCOMING)
@@ -287,12 +298,13 @@ class LiveIslandScheduleResolverTest {
             assertEquals(3, paramV2["protocol"]!!.jsonPrimitive.int)
             assertTrue(paramV2["enableFloat"]!!.jsonPrimitive.boolean)
             assertTrue(paramV2["islandFirstFloat"]!!.jsonPrimitive.boolean)
+            assertNotNull(paramV2["progressInfo"])
             val paramIsland = paramV2["param_island"]!!.jsonObject
             assertNotNull(paramIsland["smallIslandArea"])
-            assertNotNull(paramIsland["bigIslandArea"])
-            val timerType = paramIsland["bigIslandArea"]!!.jsonObject["sameWidthDigitInfo"]!!
-                .jsonObject["timerInfo"]!!.jsonObject["timerType"]!!.jsonPrimitive.int
-            assertEquals(-1, timerType)
+            val bigArea = paramIsland["bigIslandArea"]!!.jsonObject
+            assertNull(bigArea["sameWidthDigitInfo"])
+            val rightTitle = bigArea["imageTextInfoRight"]!!.jsonObject["textInfo"]!!.jsonObject["title"]!!.jsonPrimitive.content
+            assertTrue("Expected progress percentage on right wing: $rightTitle", rightTitle.endsWith("%"))
         }
     }
 }

@@ -9,7 +9,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +22,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import cn.gdou.edu.timetable.MainActivity
 import cn.gdou.edu.timetable.R
 import cn.gdou.edu.timetable.domain.LiveIslandEvent
@@ -248,15 +253,7 @@ object LiveIslandNotificationManager {
         )
 
         val iconRes = iconForKind(event.kind)
-        val subText = if (isPreview) {
-            "实况预览"
-        } else {
-            when (event.kind) {
-                LiveIslandEventKind.EXAM -> "实况考试"
-                LiveIslandEventKind.COURSE -> "实况课程"
-                LiveIslandEventKind.CUSTOM_EVENT -> "实况日程"
-            }
-        }
+        val subText = buildSubText(event, isPreview)
 
         val hyperOsExtras = if (caps.hyperOs.isXiaomiHyperOs) {
             runCatching {
@@ -281,8 +278,7 @@ object LiveIslandNotificationManager {
                 isPreview = isPreview,
                 contentPendingIntent = contentPendingIntent,
                 dismissPendingIntent = dismissPendingIntent,
-                extraBundle = hyperOsExtras,
-                preferHyperOsFocusLayout = caps.hyperOs.isXiaomiHyperOs && caps.hyperOs.canShowFocus
+                extraBundle = hyperOsExtras
             )
             val isPromotable = runCatching { built.hasPromotableCharacteristics() }.getOrDefault(false)
             Triple(built, true, isPromotable)
@@ -367,15 +363,7 @@ object LiveIslandNotificationManager {
         )
 
         val iconRes = iconForKind(event.kind)
-        val subText = if (isPreview) {
-            "实况预览"
-        } else {
-            when (event.kind) {
-                LiveIslandEventKind.EXAM -> "实况考试"
-                LiveIslandEventKind.COURSE -> "实况课程"
-                LiveIslandEventKind.CUSTOM_EVENT -> "实况日程"
-            }
-        }
+        val subText = buildSubText(event, isPreview)
         val hyperOsExtras = if (caps.hyperOs.isXiaomiHyperOs) {
             runCatching {
                 HyperOsFocusPayloadBuilder.buildExtrasBundle(
@@ -397,8 +385,7 @@ object LiveIslandNotificationManager {
                 isPreview = isPreview,
                 contentPendingIntent = contentPendingIntent,
                 dismissPendingIntent = dismissPendingIntent,
-                extraBundle = hyperOsExtras,
-                preferHyperOsFocusLayout = caps.hyperOs.isXiaomiHyperOs && caps.hyperOs.canShowFocus
+                extraBundle = hyperOsExtras
             )
         } else {
             buildLegacyOngoingNotification(
@@ -421,6 +408,18 @@ object LiveIslandNotificationManager {
         }
     }
 
+    private fun buildSubText(event: LiveIslandEvent, isPreview: Boolean): String {
+        val phase = event.phaseLabel.ifBlank {
+            when (event.kind) {
+                LiveIslandEventKind.EXAM -> "实况考试"
+                LiveIslandEventKind.COURSE -> "实况课程"
+                LiveIslandEventKind.CUSTOM_EVENT -> "实况日程"
+            }
+        }
+        val pct = "进度 ${event.progressPercent.coerceIn(0, 100)}%"
+        return if (isPreview) "$phase · $pct · 预览" else "$phase · $pct"
+    }
+
     private fun buildAndroid16LiveNotification(
         context: Context,
         event: LiveIslandEvent,
@@ -429,8 +428,7 @@ object LiveIslandNotificationManager {
         isPreview: Boolean,
         contentPendingIntent: PendingIntent,
         dismissPendingIntent: PendingIntent,
-        extraBundle: Bundle?,
-        preferHyperOsFocusLayout: Boolean
+        extraBundle: Bundle?
     ): Notification {
         val dismissAction = Notification.Action.Builder(
             null,
@@ -445,6 +443,30 @@ object LiveIslandNotificationManager {
             }
         }
 
+        val (prepColor, activeColor) = segmentColorsForKind(event.kind)
+        val trackerIcon = runCatching {
+            createProgressTrackerIcon(context, iconRes, activeColor)
+        }.getOrNull()
+
+        val progressStyle = Notification.ProgressStyle()
+            .setStyledByProgress(true)
+            .addProgressSegment(
+                Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
+                    .setColor(prepColor)
+            )
+            .addProgressSegment(
+                Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.ACTIVE_SEGMENT_WEIGHT)
+                    .setColor(activeColor)
+            )
+            .addProgressPoint(
+                Notification.ProgressStyle.Point(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
+                    .setColor(activeColor)
+            )
+            .setProgress(event.progressPercent.coerceIn(0, LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX))
+        if (trackerIcon != null) {
+            progressStyle.setProgressTrackerIcon(trackerIcon)
+        }
+
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(iconRes)
             .setContentTitle(event.notificationTitle)
@@ -454,38 +476,38 @@ object LiveIslandNotificationManager {
             .setOnlyAlertOnce(!isPreview)
             .setCategory(Notification.CATEGORY_EVENT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setWhen(event.chronometerTargetMs)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setShowWhen(false)
+            .setUsesChronometer(false)
             .setShortCriticalText(event.shortCriticalText)
+            .setStyle(progressStyle)
             .setContentIntent(contentPendingIntent)
             .addAction(dismissAction)
             .addExtras(extras)
 
-        // When HyperOS official Focus permission is active, let `miui.focus.param` drive the island
-        // template cleanly; otherwise attach Android 16 native ProgressStyle for Live Updates.
-        if (!preferHyperOsFocusLayout) {
-            val (prepColor, activeColor) = segmentColorsForKind(event.kind)
-            val progressStyle = Notification.ProgressStyle()
-                .setStyledByProgress(true)
-                .addProgressSegment(
-                    Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
-                        .setColor(prepColor)
-                )
-                .addProgressSegment(
-                    Notification.ProgressStyle.Segment(LiveIslandScheduleResolver.ACTIVE_SEGMENT_WEIGHT)
-                        .setColor(activeColor)
-                )
-                .addProgressPoint(
-                    Notification.ProgressStyle.Point(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT)
-                        .setColor(activeColor)
-                )
-                .setProgress(event.progressPercent.coerceIn(0, LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX))
-            builder.setStyle(progressStyle)
-        }
-
         return builder.build()
+    }
+
+    private fun createProgressTrackerIcon(
+        context: Context,
+        drawableRes: Int,
+        backgroundColor: Int
+    ): Icon {
+        val size = 72
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = backgroundColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+        val drawable = ContextCompat.getDrawable(context, drawableRes)?.mutate()
+        if (drawable != null) {
+            val pad = (size * 0.24f).toInt()
+            drawable.setBounds(pad, pad, size - pad, size - pad)
+            DrawableCompat.setTint(drawable, Color.WHITE)
+            drawable.draw(canvas)
+        }
+        return Icon.createWithBitmap(bitmap)
     }
 
     private fun buildLegacyOngoingNotification(
@@ -509,10 +531,8 @@ object LiveIslandNotificationManager {
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setWhen(event.chronometerTargetMs)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setShowWhen(false)
+            .setUsesChronometer(false)
             .setProgress(
                 LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX,
                 event.progressPercent.coerceIn(0, LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX),

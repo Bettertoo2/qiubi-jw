@@ -651,7 +651,7 @@ class MainViewModel(
                 "已在顶部挖孔弹出「$label」灵动胶囊（点击展开详情，上滑可收起）"
             !result.posted -> "未获得通知或悬浮窗权限，请先授权"
             result.attachedHyperOsFocusParam && result.hyperOsCanShowFocus ->
-                "已通过小米超级岛协议发送「$label」（2分钟后自动收起）"
+                "已发送「$label」至小米超级岛，返回桌面即可在顶部挖孔处查看（2分钟后自动收起）"
             result.usedNativeAndroid16Style && result.promotedOngoingGranted ->
                 "已发送「$label」并获系统实况晋升（顶部胶囊 / 锁屏展示）"
             result.attachedHyperOsFocusParam && !result.hyperOsCanShowFocus ->

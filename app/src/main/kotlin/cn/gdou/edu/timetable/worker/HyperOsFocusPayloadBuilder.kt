@@ -119,12 +119,12 @@ object HyperOsFocusPayloadBuilder {
             LiveIslandEventKind.COURSE -> if (event.phase == LiveIslandPhase.IN_PROGRESS) "上课中" else "即将上课"
             LiveIslandEventKind.CUSTOM_EVENT -> if (event.phase == LiveIslandPhase.IN_PROGRESS) "进行中" else "即将开始"
         }
-        val bigIslandLeftTitle = event.location
+        val bigIslandLeftTitle = event.compactLocation
             .takeIf { it.isNotBlank() }
-            ?.replace("教学楼", "")
-            ?.trim()
             ?.take(8)
+            ?: event.location.replace("教学楼", "").trim().takeIf { it.isNotBlank() }?.take(8)
             ?: event.name.take(8)
+        val progressPercent = event.progressPercent.coerceIn(0, 100)
 
         val baseContent = listOf(
             event.location.takeIf { it.isNotBlank() },
@@ -192,14 +192,12 @@ object HyperOsFocusPayloadBuilder {
                                 put("showHighlightColor", false)
                             })
                         })
-                        put("sameWidthDigitInfo", buildJsonObject {
-                            put("timerInfo", buildJsonObject {
-                                put("timerType", -1)
-                                put("timerWhen", event.chronometerTargetMs)
-                                put("timerTotal", nowMs)
-                                put("timerSystemCurrent", nowMs)
+                        put("imageTextInfoRight", buildJsonObject {
+                            put("type", 2)
+                            put("textInfo", buildJsonObject {
+                                put("title", "${progressPercent}%")
+                                put("showHighlightColor", true)
                             })
-                            put("showHighlightColor", true)
                         })
                     })
                 })

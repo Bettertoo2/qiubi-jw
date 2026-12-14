@@ -248,7 +248,7 @@ class LiveIslandOverlayService : Service() {
 
         val (cutoutWidthPx, _) = measureTopCutout()
         val cutoutGapPx = maxOf(dp(26), cutoutWidthPx + dp(7))
-        val wingWidthPx = dp(52)
+        val wingWidthPx = dp(60)
 
         val root = FrameLayout(this).apply {
             clipChildren = false
@@ -493,7 +493,7 @@ class LiveIslandOverlayService : Service() {
         val expProgress = DualSegmentProgressBarView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(8)
+                dp(10)
             ).apply { topMargin = dp(11) }
         }
         val expProgressCaption = TextView(this).apply {
@@ -597,7 +597,8 @@ class LiveIslandOverlayService : Service() {
         val iconRes = iconForKind(event.kind)
 
         pillBadgeView?.configure(iconRes, accentColor, event.progressPercent)
-        pillLeftLabel?.text = when (event.kind) {
+        val roomLabel = event.compactLocation.takeIf { it.isNotBlank() }?.take(6)
+        pillLeftLabel?.text = roomLabel ?: when (event.kind) {
             LiveIslandEventKind.EXAM -> if (event.phase == LiveIslandPhase.IN_PROGRESS) "考中" else "考试"
             LiveIslandEventKind.COURSE -> if (event.phase == LiveIslandPhase.IN_PROGRESS) "课中" else "上课"
             LiveIslandEventKind.CUSTOM_EVENT -> if (event.phase == LiveIslandPhase.IN_PROGRESS) "进行" else "日程"
@@ -657,21 +658,7 @@ class LiveIslandOverlayService : Service() {
 
     private fun updateLiveCountdownAndProgress(event: LiveIslandEvent, nowMs: Long) {
         val remainingMs = (event.chronometerTargetMs - nowMs).coerceAtLeast(0L)
-        val totalSec = (remainingMs / 1_000L).toInt()
-        val hours = totalSec / 3600
-        val mins = (totalSec % 3600) / 60
-        val secs = totalSec % 60
-
-        val pillTime = if (hours > 0) {
-            "${hours}h${String.format("%02d", mins)}m"
-        } else {
-            String.format("%02d:%02d", mins, secs)
-        }
-        val expandedTime = if (hours > 0) {
-            String.format("%d:%02d:%02d", hours, mins, secs)
-        } else {
-            String.format("%02d:%02d", mins, secs)
-        }
+        val remainingMins = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
 
         val dynamicProgress = if (nowMs < event.startMs) {
             val prepSpan = (event.startMs - event.triggerStartMs).coerceAtLeast(1L)
@@ -686,8 +673,18 @@ class LiveIslandOverlayService : Service() {
                 .coerceIn(LiveIslandScheduleResolver.PREP_SEGMENT_WEIGHT, LiveIslandScheduleResolver.TOTAL_PROGRESS_MAX)
         }
 
-        pillCountdownText?.text = pillTime
-        expandedCountdown?.text = expandedTime
+        val pillRight = if (remainingMins >= 60) {
+            "${remainingMins / 60}h${remainingMins % 60}m"
+        } else {
+            "${dynamicProgress}%"
+        }
+        pillCountdownText?.text = pillRight
+        expandedCountdown?.text = "${dynamicProgress}%"
+        expandedCountdownHint?.text = when (event.kind) {
+            LiveIslandEventKind.EXAM -> if (nowMs >= event.startMs) "剩 ${remainingMins} 分" else "${remainingMins} 分后考"
+            LiveIslandEventKind.COURSE -> if (nowMs >= event.startMs) "剩 ${remainingMins} 分" else "${remainingMins} 分上课"
+            LiveIslandEventKind.CUSTOM_EVENT -> if (nowMs >= event.startMs) "剩 ${remainingMins} 分" else "${remainingMins} 分后"
+        }
         pillBadgeView?.updateProgress(dynamicProgress)
         expandedBadgeView?.updateProgress(dynamicProgress)
         expandedProgressBar?.updateProgress(dynamicProgress)

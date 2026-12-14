@@ -70,7 +70,9 @@ data class LiveIslandEvent(
     val notificationTitle: String,
     val notificationBody: String,
     val expandedBody: String,
-    val targetTabIndex: Int // 0 = 日程, 1 = 考试
+    val targetTabIndex: Int, // 0 = 日程, 1 = 考试
+    val compactLocation: String = "",
+    val phaseLabel: String = ""
 )
 
 data class LiveIslandResolution(
@@ -291,11 +293,11 @@ object LiveIslandScheduleResolver {
     ): LiveIslandEvent {
         val zone = SHANGHAI_ZONE
         val (triggerMs, startMs, endMs) = if (phase == LiveIslandPhase.UPCOMING) {
-            val start = nowMs + 15 * 60_000L
-            Triple(nowMs - 5 * 60_000L, start, start + 95 * 60_000L)
+            val start = nowMs + 12 * 60_000L
+            Triple(nowMs - 18 * 60_000L, start, start + 95 * 60_000L)
         } else {
-            val start = nowMs - 25 * 60_000L
-            Triple(start - 20 * 60_000L, start, nowMs + 70 * 60_000L)
+            val start = nowMs - 35 * 60_000L
+            Triple(start - 20 * 60_000L, start, nowMs + 60 * 60_000L)
         }
         val startLocal = java.time.Instant.ofEpochMilli(startMs).atZone(zone).toLocalTime()
         val endLocal = java.time.Instant.ofEpochMilli(endMs).atZone(zone).toLocalTime()
@@ -363,31 +365,25 @@ object LiveIslandScheduleResolver {
                 .coerceIn(PREP_SEGMENT_WEIGHT, TOTAL_PROGRESS_MAX)
         }
 
-        // Keep status-bar chip critical text <= 6 chars so Android 16's 96dp chip never collapses it to icon-only
-        val shortCriticalText = when (candidate.kind) {
-            LiveIslandEventKind.EXAM -> if (!isInProgress) {
-                "${remainingMinutes}分后考"
-            } else {
-                "考剩${remainingMinutes}分"
-            }
-            LiveIslandEventKind.COURSE -> if (!isInProgress) {
-                "${remainingMinutes}分上课"
-            } else {
-                "剩${remainingMinutes}分"
-            }
-            LiveIslandEventKind.CUSTOM_EVENT -> if (!isInProgress) {
-                "${remainingMinutes}分后"
-            } else {
-                "剩${remainingMinutes}分"
-            }
-        }.take(6)
+        val compactLocation = compactLocationForPill(candidate.location)
+        val shortCriticalText = buildIslandPillText(
+            kind = candidate.kind,
+            isInProgress = isInProgress,
+            compactLocation = compactLocation,
+            remainingMinutes = remainingMinutes
+        )
 
         val titlePrefix = when (candidate.kind) {
             LiveIslandEventKind.EXAM -> if (isInProgress) "正在考试" else "即将考试"
             LiveIslandEventKind.COURSE -> if (isInProgress) "正在上课" else "即将上课"
             LiveIslandEventKind.CUSTOM_EVENT -> if (isInProgress) "日程进行中" else "即将开始"
         }
-        val title = "$titlePrefix · ${candidate.name}"
+        // Put classroom right inside the bold headline so expanding Super Island shows room + course immediately
+        val title = if (candidate.location.isNotBlank()) {
+            "${candidate.location} · ${candidate.name}"
+        } else {
+            "$titlePrefix · ${candidate.name}"
+        }
 
         val countdownPhrase = when (candidate.kind) {
             LiveIslandEventKind.EXAM -> if (isInProgress) "距交卷约 $remainingMinutes 分钟" else "$remainingMinutes 分钟后开考"
@@ -402,12 +398,18 @@ object LiveIslandScheduleResolver {
         }
         val locationSegment = candidate.location.takeIf { it.isNotBlank() }?.let { "$locationPrefix$it" }.orEmpty()
 
-        val body = listOf(locationSegment, countdownPhrase, candidate.timeRangeText)
-            .filter { it.isNotBlank() }
-            .joinToString(" · ")
+        val body = listOf(
+            countdownPhrase,
+            candidate.extraDetail.takeIf { it.isNotBlank() },
+            candidate.timeRangeText.takeIf { it.isNotBlank() }
+        ).filterNotNull().joinToString(" · ")
 
         val expandedBody = buildString {
-            append(body)
+            append(
+                listOf(locationSegment, countdownPhrase, candidate.timeRangeText)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+            )
             if (candidate.extraDetail.isNotBlank()) {
                 append("\n")
                 append(candidate.extraDetail)
@@ -432,8 +434,86 @@ object LiveIslandScheduleResolver {
             notificationTitle = title,
             notificationBody = body,
             expandedBody = expandedBody,
-            targetTabIndex = candidate.targetTabIndex
+            targetTabIndex = candidate.targetTabIndex,
+            compactLocation = compactLocation,
+            phaseLabel = titlePrefix
         )
+    }
+
+    /**
+     * Compacts verbose classroom / exam room labels into an unmistakable short token
+     * suitable for the collapsed Super Island capsule (e.g. "广学楼 302" -> "广学302",
+     * "主教学楼 A201" -> "主楼A201", "钟海楼 02018" -> "钟海02018").
+     */
+    fun compactLocationForPill(rawLocation: String): String {
+        var text = rawLocation.trim()
+        if (text.isBlank()) return ""
+        text = text.replace(Regex("^(湖光校区|海滨校区|阳江校区|霞山校区|主校区|东校区|西校区|南校区|北校区)\\s*"), "")
+        text = text
+            .replace("主教学楼", "主楼")
+            .replace("第一教学楼", "一教")
+            .replace("第二教学楼", "二教")
+            .replace("第三教学楼", "三教")
+            .replace("教学楼", "")
+            .replace("综合实验楼", "实验")
+            .replace("实验楼", "实验")
+            .replace("多媒体教室", "")
+            .replace("研讨室", "")
+            .replace("教室", "")
+        text = text.replace(Regex("(?<!主)楼\\s*([A-Za-z0-9])"), "$1")
+        text = text.replace(Regex("\\s+"), "")
+        return text.trim()
+    }
+
+    private fun buildIslandPillText(
+        kind: LiveIslandEventKind,
+        isInProgress: Boolean,
+        compactLocation: String,
+        remainingMinutes: Int
+    ): String {
+        val timeTag = if (remainingMinutes >= 60) {
+            val h = remainingMinutes / 60
+            val m = remainingMinutes % 60
+            if (m == 0) "${h}h" else "${h}h${m}m"
+        } else if (isInProgress) {
+            "剩${remainingMinutes}分"
+        } else {
+            "${remainingMinutes}分"
+        }
+
+        if (compactLocation.isNotBlank()) {
+            val full = "$compactLocation·$timeTag"
+            if (visualWidthUnits(full) <= 14) return full
+
+            val shortTimeTag = if (remainingMinutes >= 60) timeTag else "${remainingMinutes}分"
+            val tighter = "$compactLocation·$shortTimeTag"
+            if (visualWidthUnits(tighter) <= 14) return tighter
+
+            val maxRoomUnits = (14 - visualWidthUnits("·$shortTimeTag")).coerceAtLeast(4)
+            val trimmedRoom = trimToVisualUnits(compactLocation, maxRoomUnits)
+            return "$trimmedRoom·$shortTimeTag"
+        }
+
+        return when (kind) {
+            LiveIslandEventKind.EXAM -> if (!isInProgress) "${remainingMinutes}分后考" else "考剩${remainingMinutes}分"
+            LiveIslandEventKind.COURSE -> if (!isInProgress) "${remainingMinutes}分上课" else "剩${remainingMinutes}分"
+            LiveIslandEventKind.CUSTOM_EVENT -> if (!isInProgress) "${remainingMinutes}分后" else "剩${remainingMinutes}分"
+        }.take(6)
+    }
+
+    private fun visualWidthUnits(text: String): Int =
+        text.sumOf { ch -> if (ch.code > 0x7F && ch != '·') 2 else 1 }
+
+    private fun trimToVisualUnits(text: String, maxUnits: Int): String {
+        val sb = StringBuilder()
+        var used = 0
+        for (ch in text) {
+            val w = if (ch.code > 0x7F && ch != '·') 2 else 1
+            if (used + w > maxUnits) break
+            sb.append(ch)
+            used += w
+        }
+        return sb.toString()
     }
 
     private fun computeNextWakeupMs(

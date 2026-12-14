@@ -531,6 +531,14 @@ fun LiveIslandSettingsCard(
                         }
                     }
                 }
+
+                if (capability.hyperOs.isXiaomiHyperOs && !settings.liveIslandOverlayEnabled) {
+                    Text(
+                        text = "提示：小米超级岛在当前应用内会自动隐藏，点击预览后上滑返回桌面即可看到顶部超级岛（含课室与实时进度条）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
