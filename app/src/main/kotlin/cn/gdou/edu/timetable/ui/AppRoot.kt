@@ -261,6 +261,8 @@ fun GdouAppRoot(
                     onSetLiveIslandEventEnabled = viewModel::setLiveIslandEventEnabled,
                     onSetLiveIslandCourseLeadMinutes = viewModel::setLiveIslandCourseLeadMinutes,
                     onSetLiveIslandExamLeadMinutes = viewModel::setLiveIslandExamLeadMinutes,
+                    onSetLiveIslandOverlayEnabled = viewModel::setLiveIslandOverlayEnabled,
+                    onSetLiveIslandOverlayYOffsetDp = viewModel::setLiveIslandOverlayYOffsetDp,
                     onPreviewLiveIsland = viewModel::previewLiveIsland,
                     onDismissLiveIslandPreview = viewModel::dismissLiveIslandPreview,
                     onSetThemeSeedColor = viewModel::setThemeSeedColor,

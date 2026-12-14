@@ -44,7 +44,9 @@ data class AppSettings(
     val liveIslandExamEnabled: Boolean = true,
     val liveIslandEventEnabled: Boolean = true,
     val liveIslandCourseLeadMinutes: Int = DEFAULT_LIVE_ISLAND_COURSE_LEAD_MINUTES,
-    val liveIslandExamLeadMinutes: Int = DEFAULT_LIVE_ISLAND_EXAM_LEAD_MINUTES
+    val liveIslandExamLeadMinutes: Int = DEFAULT_LIVE_ISLAND_EXAM_LEAD_MINUTES,
+    val liveIslandOverlayEnabled: Boolean = false,
+    val liveIslandOverlayYOffsetDp: Int = 0
 ) {
     val isActiveChannelWebVpn: Boolean
         get() = cn.gdou.edu.timetable.data.remote.WengineWebVpnCodec.isWebVpnUrl(activeJwBaseUrl)
@@ -122,6 +124,8 @@ data class AppSettings(
         const val MAX_COURSE_LEAD_MINUTES = 120
         const val MIN_EXAM_LEAD_MINUTES = 10
         const val MAX_EXAM_LEAD_MINUTES = 360
+        const val MIN_OVERLAY_Y_OFFSET_DP = -12
+        const val MAX_OVERLAY_Y_OFFSET_DP = 24
 
         fun defaultXnm(today: LocalDate = LocalDate.now()): String {
             return if (today.monthValue >= 8) today.year.toString() else (today.year - 1).toString()
@@ -230,7 +234,10 @@ class AppSettingsStore(context: Context) {
             liveIslandExamLeadMinutes = prefs.getInt(
                 KEY_LIVE_ISLAND_EXAM_LEAD_MINUTES,
                 AppSettings.DEFAULT_LIVE_ISLAND_EXAM_LEAD_MINUTES
-            ).coerceIn(AppSettings.MIN_EXAM_LEAD_MINUTES, AppSettings.MAX_EXAM_LEAD_MINUTES)
+            ).coerceIn(AppSettings.MIN_EXAM_LEAD_MINUTES, AppSettings.MAX_EXAM_LEAD_MINUTES),
+            liveIslandOverlayEnabled = prefs.getBoolean(KEY_LIVE_ISLAND_OVERLAY_ENABLED, false),
+            liveIslandOverlayYOffsetDp = prefs.getInt(KEY_LIVE_ISLAND_OVERLAY_Y_OFFSET_DP, 0)
+                .coerceIn(AppSettings.MIN_OVERLAY_Y_OFFSET_DP, AppSettings.MAX_OVERLAY_Y_OFFSET_DP)
         )
     }
 
@@ -419,6 +426,17 @@ class AppSettingsStore(context: Context) {
         _settings.value = read()
     }
 
+    fun updateLiveIslandOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_ISLAND_OVERLAY_ENABLED, enabled).apply()
+        _settings.value = read()
+    }
+
+    fun updateLiveIslandOverlayYOffsetDp(offsetDp: Int) {
+        val clamped = offsetDp.coerceIn(AppSettings.MIN_OVERLAY_Y_OFFSET_DP, AppSettings.MAX_OVERLAY_Y_OFFSET_DP)
+        prefs.edit().putInt(KEY_LIVE_ISLAND_OVERLAY_Y_OFFSET_DP, clamped).apply()
+        _settings.value = read()
+    }
+
     fun getDismissedLiveEventKey(): String = prefs.getString(KEY_LIVE_ISLAND_DISMISSED_KEY, "") ?: ""
 
     fun setDismissedLiveEventKey(eventKey: String) {
@@ -472,5 +490,7 @@ class AppSettingsStore(context: Context) {
         private const val KEY_LIVE_ISLAND_COURSE_LEAD_MINUTES = "live_island_course_lead_minutes"
         private const val KEY_LIVE_ISLAND_EXAM_LEAD_MINUTES = "live_island_exam_lead_minutes"
         private const val KEY_LIVE_ISLAND_DISMISSED_KEY = "live_island_dismissed_key"
+        private const val KEY_LIVE_ISLAND_OVERLAY_ENABLED = "live_island_overlay_enabled"
+        private const val KEY_LIVE_ISLAND_OVERLAY_Y_OFFSET_DP = "live_island_overlay_y_offset_dp"
     }
 }

@@ -30,6 +30,7 @@ data class LiveIslandCapabilityStatus(
     val hasNotificationPermission: Boolean,
     val canPostPromotedNotifications: Boolean,
     val canScheduleExactAlarms: Boolean,
+    val canDrawOverlays: Boolean,
     val hyperOs: HyperOsIslandStatus
 )
 
@@ -40,7 +41,8 @@ data class LiveIslandPostResult(
     val hasPromotableCharacteristics: Boolean,
     val promotedOngoingGranted: Boolean,
     val attachedHyperOsFocusParam: Boolean,
-    val hyperOsCanShowFocus: Boolean
+    val hyperOsCanShowFocus: Boolean,
+    val overlayShown: Boolean = false
 )
 
 /**
@@ -96,6 +98,7 @@ object LiveIslandNotificationManager {
         } else {
             true
         }
+        val canDrawOverlays = hasOverlayPermission(context)
         val hyperOs = HyperOsFocusPayloadBuilder.inspectHyperOs(context)
         return LiveIslandCapabilityStatus(
             sdkInt = Build.VERSION.SDK_INT,
@@ -103,8 +106,24 @@ object LiveIslandNotificationManager {
             hasNotificationPermission = hasNotifPerm,
             canPostPromotedNotifications = canPromote,
             canScheduleExactAlarms = canExact,
+            canDrawOverlays = canDrawOverlays,
             hyperOs = hyperOs
         )
+    }
+
+    fun hasOverlayPermission(context: Context): Boolean =
+        runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+
+    fun openOverlayPermissionSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            openAppNotificationSettings(context)
+        }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -315,6 +334,84 @@ object LiveIslandNotificationManager {
             attachedHyperOsFocusParam = hyperOsExtras != null,
             hyperOsCanShowFocus = caps.hyperOs.canShowFocus
         )
+    }
+
+    fun buildNotificationForEvent(
+        context: Context,
+        event: LiveIslandEvent,
+        isPreview: Boolean = false
+    ): Notification {
+        ensureChannel(context)
+        val caps = inspectCapabilities(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_TAB_INDEX, event.targetTabIndex)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_LIVE_ISLAND,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(context, LiveIslandReceiver::class.java).apply {
+            action = LiveIslandReceiver.ACTION_DISMISS_CURRENT
+            putExtra(LiveIslandReceiver.EXTRA_EVENT_KEY, event.eventKey)
+            putExtra(LiveIslandReceiver.EXTRA_IS_PREVIEW, isPreview)
+        }
+        val dismissPendingIntent = PendingIntent.getBroadcast(
+            context,
+            NOTIFICATION_ID_LIVE_ISLAND + 1,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val iconRes = iconForKind(event.kind)
+        val subText = if (isPreview) {
+            "实况预览"
+        } else {
+            when (event.kind) {
+                LiveIslandEventKind.EXAM -> "实况考试"
+                LiveIslandEventKind.COURSE -> "实况课程"
+                LiveIslandEventKind.CUSTOM_EVENT -> "实况日程"
+            }
+        }
+        val hyperOsExtras = if (caps.hyperOs.isXiaomiHyperOs) {
+            runCatching {
+                HyperOsFocusPayloadBuilder.buildExtrasBundle(
+                    context = context,
+                    event = event,
+                    iconRes = iconRes,
+                    dismissPendingIntent = dismissPendingIntent,
+                    isPreview = isPreview
+                )
+            }.getOrNull()
+        } else null
+
+        return if (Build.VERSION.SDK_INT >= 36) {
+            buildAndroid16LiveNotification(
+                context = context,
+                event = event,
+                iconRes = iconRes,
+                subText = subText,
+                isPreview = isPreview,
+                contentPendingIntent = contentPendingIntent,
+                dismissPendingIntent = dismissPendingIntent,
+                extraBundle = hyperOsExtras,
+                preferHyperOsFocusLayout = caps.hyperOs.isXiaomiHyperOs && caps.hyperOs.canShowFocus
+            )
+        } else {
+            buildLegacyOngoingNotification(
+                context = context,
+                event = event,
+                iconRes = iconRes,
+                subText = subText,
+                isPreview = isPreview,
+                contentPendingIntent = contentPendingIntent,
+                dismissPendingIntent = dismissPendingIntent,
+                extraBundle = hyperOsExtras
+            )
+        }
     }
 
     fun cancelLiveNotification(context: Context) {

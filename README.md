@@ -17,7 +17,8 @@
   - **自定义主题引擎**：支持 10 组预设配色、HSL 调色盘、HEX 色值输入及浅色/深色/跟随系统模式。
   - **自定义磨砂玻璃底部栏**：支持悬浮胶囊 / 贴底玻璃双样式，内置实时**透明度**与**磨砂度**拖动条。
 - **实况灵动岛与实时提醒**
-  - **Android 16 原生实况通知（Live Updates）**：采用 `POST_PROMOTED_NOTIFICATIONS`、`Notification.ProgressStyle` 两段式进度条、胶囊短文本与原生倒计时，直接兼容 ColorOS 16 流体云、HyperOS 3 超级岛、OriginOS 6 原子岛与 One UI Now Bar（Android 15 及以下自动降级为锁屏置顶倒计时进度卡片）。
+  - **可选顶部挖孔悬浮灵动胶囊**：基于 Android 标准悬浮窗权限，自动贴合屏幕顶部摄像头挖孔绘制深黑实时倒计时胶囊（支持点击展开大岛卡片、上滑快速关闭、长按直达日程/考场及挖孔纵向位置微调），不受国行 HyperOS / ColorOS / OriginOS 厂商白名单限制。
+  - **Android 16 原生实况通知（Live Updates）与 HyperOS 焦点协议**：同步兼容 `POST_PROMOTED_NOTIFICATIONS`、`Notification.ProgressStyle` 两段式进度条与 `miui.focus.param` 协议，并在不支持系统上岛的机型自动保留锁屏置顶倒计时进度卡片。
   - 完整覆盖**上课实况**、**考试实况**（含考场与座位号）和**自定义便签日程实况**，支持在「我的」中**自由设定上课/日程与考试的提前弹出时间**并支持一键实时预览上岛效果。
 - **后台同步、校外 WebVPN 通道与版本更新推送**
   - **校外 WebVPN 通道与智能切换**：支持「智能切换 / 校园直连 / 校外 WebVPN」三档访问通道；校园 Wi-Fi 下优先直连，手机 5G/4G 流量或校外网络自动通过官方 WebVPN 通道完成账号密码及网页扫码/多因子认证与数据同步。

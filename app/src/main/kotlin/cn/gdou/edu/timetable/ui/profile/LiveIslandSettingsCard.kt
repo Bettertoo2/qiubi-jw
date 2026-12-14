@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -76,6 +77,8 @@ fun LiveIslandSettingsCard(
     onSetEventEnabled: (Boolean) -> Unit,
     onSetCourseLeadMinutes: (Int) -> Unit,
     onSetExamLeadMinutes: (Int) -> Unit,
+    onSetOverlayEnabled: (Boolean) -> Unit = {},
+    onSetOverlayYOffsetDp: (Int) -> Unit = {},
     onPreviewLiveIsland: (LiveIslandEventKind, LiveIslandPhase) -> Unit,
     onDismissPreview: () -> Unit
 ) {
@@ -129,6 +132,11 @@ fun LiveIslandSettingsCard(
             MaterialTheme.colorScheme.surfaceContainerHigh,
             MaterialTheme.colorScheme.onSurfaceVariant
         )
+        settings.liveIslandOverlayEnabled && capability.canDrawOverlays -> Triple(
+            "悬浮灵动岛已就绪",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
         !capability.hasNotificationPermission -> Triple(
             "需开启通知权限",
             MaterialTheme.colorScheme.errorContainer,
@@ -140,13 +148,9 @@ fun LiveIslandSettingsCard(
             MaterialTheme.colorScheme.onPrimaryContainer
         )
         capability.hyperOs.isXiaomiHyperOs -> Triple(
-            if (capability.supportsNativeLiveUpdates && capability.canPostPromotedNotifications) {
-                "HyperOS 通知栏实况"
-            } else {
-                "HyperOS 焦点未授权"
-            },
-            MaterialTheme.colorScheme.secondaryContainer,
-            MaterialTheme.colorScheme.onSecondaryContainer
+            "推荐开启悬浮胶囊",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
         )
         capability.supportsNativeLiveUpdates && capability.canPostPromotedNotifications -> Triple(
             "原生实况岛就绪",
@@ -227,16 +231,18 @@ fun LiveIslandSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val statusDesc = when {
+                        settings.liveIslandOverlayEnabled && capability.canDrawOverlays ->
+                            "已开启「顶部挖孔悬浮灵动胶囊」：不受国行系统白名单限制，课前/考前将在顶部摄像头挖孔处弹出实时倒计时胶囊，点击展开详情、上滑关闭。"
                         capability.hyperOs.isXiaomiHyperOs && capability.hyperOs.canShowFocus ->
                             "已检测到小米 HyperOS（${capability.hyperOs.hyperOsVersion}）且已获焦点/超级岛授权，已启用小米超级岛协议（param_island）与高优先级实时倒计时通道。"
                         capability.hyperOs.isXiaomiHyperOs ->
-                            "检测到小米 HyperOS（${capability.hyperOs.hyperOsVersion}，Android ${Build.VERSION.RELEASE}）：已同时附带小米超级岛协议（param_island）与 Android 16 高优实况通知；但当前系统焦点权限返回「未授权」（HyperOS 对未在小米开放平台白名单备案的第三方应用会限制直接上岛，故仅在通知栏与锁屏展示实况进度卡片）。"
+                            "检测到小米 HyperOS（${capability.hyperOs.hyperOsVersion}，Android ${Build.VERSION.RELEASE}）：系统焦点白名单未向本地应用开放，建议开启下方「顶部挖孔悬浮灵动胶囊」直接体验挖孔灵动岛！"
                         capability.supportsNativeLiveUpdates && capability.canPostPromotedNotifications && capability.hasNotificationPermission ->
                             "已适配 Android 16 原生实况通知（流体云 / 超级岛 / 原子岛 / 锁屏胶囊），课前、考前将自动上岛展示实时倒计时与进度条。"
                         capability.supportsNativeLiveUpdates ->
-                            "当前系统支持 Android 16 原生灵动岛，请开启通知与系统「实时动态 / 实况通知」开关以展示顶部胶囊。"
+                            "当前系统支持 Android 16 原生灵动岛，请开启系统「实时动态 / 实况通知」权限，或启用下方「顶部挖孔悬浮灵动胶囊」。"
                         else ->
-                            "当前系统为 Android ${Build.VERSION.RELEASE}，已自动启用锁屏置顶倒计时与进度卡片模式；升级至 Android 16 后自动启用原生实况岛。"
+                            "当前系统为 Android ${Build.VERSION.RELEASE}，支持锁屏置顶倒计时卡片，也可开启下方「顶部挖孔悬浮灵动胶囊」在挖孔处展示。"
                     }
                     Text(
                         text = statusDesc,
@@ -340,6 +346,87 @@ fun LiveIslandSettingsCard(
             )
 
             if (settings.liveIslandEnabled) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // Optional Punch-Hole Floating Dynamic Island Capsule (works on ALL ROMs including CN HyperOS!)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LiveIslandToggleRow(
+                            title = "顶部挖孔悬浮灵动胶囊",
+                            subtitle = "贴合摄像头挖孔绘制实时倒计时胶囊，点击展开大岛、上滑收起（无视厂商白名单）",
+                            checked = settings.liveIslandOverlayEnabled && capability.canDrawOverlays,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable && !LiveIslandNotificationManager.hasOverlayPermission(context)) {
+                                    onSetOverlayEnabled(true)
+                                    LiveIslandNotificationManager.openOverlayPermissionSettings(context)
+                                } else {
+                                    onSetOverlayEnabled(wantEnable)
+                                }
+                            }
+                        )
+
+                        if (!capability.canDrawOverlays) {
+                            Button(
+                                onClick = {
+                                    onSetOverlayEnabled(true)
+                                    LiveIslandNotificationManager.openOverlayPermissionSettings(context)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("授予「显示在其他应用上层」悬浮窗权限")
+                            }
+                        } else if (settings.liveIslandOverlayEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "挖孔纵向位置微调",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${if (settings.liveIslandOverlayYOffsetDp > 0) "+" else ""}${settings.liveIslandOverlayYOffsetDp} dp",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (settings.liveIslandOverlayYOffsetDp != 0) {
+                                        TextButton(onClick = { onSetOverlayYOffsetDp(0) }) {
+                                            Text("归零")
+                                        }
+                                    }
+                                }
+                            }
+                            Slider(
+                                value = settings.liveIslandOverlayYOffsetDp.toFloat(),
+                                onValueChange = { raw ->
+                                    val snapped = raw.roundToInt().coerceIn(
+                                        AppSettings.MIN_OVERLAY_Y_OFFSET_DP,
+                                        AppSettings.MAX_OVERLAY_Y_OFFSET_DP
+                                    )
+                                    if (snapped != settings.liveIslandOverlayYOffsetDp) {
+                                        onSetOverlayYOffsetDp(snapped)
+                                    }
+                                },
+                                valueRange = AppSettings.MIN_OVERLAY_Y_OFFSET_DP.toFloat()..AppSettings.MAX_OVERLAY_Y_OFFSET_DP.toFloat()
+                            )
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                 LiveIslandToggleRow(

@@ -615,6 +615,22 @@ class MainViewModel(
         liveIslandScheduler.refreshAsync()
     }
 
+    fun setLiveIslandOverlayEnabled(enabled: Boolean) {
+        settingsStore.updateLiveIslandOverlayEnabled(enabled)
+        if (!enabled) {
+            liveIslandScheduler.hideOverlayOnly()
+            _snackbarMessages.tryEmit("已关闭顶部挖孔悬浮灵动胶囊")
+        } else {
+            liveIslandScheduler.refreshAsync()
+            _snackbarMessages.tryEmit("已开启顶部挖孔悬浮灵动胶囊，可点击下方按钮立即预览")
+        }
+    }
+
+    fun setLiveIslandOverlayYOffsetDp(offsetDp: Int) {
+        settingsStore.updateLiveIslandOverlayYOffsetDp(offsetDp)
+        liveIslandScheduler.updateOverlayOffset(offsetDp)
+    }
+
     fun refreshLiveIslandOnForeground() {
         _isLiveIslandPreviewActive.value = liveIslandScheduler.isPreviewActive()
         if (session.value.isLoggedIn && settings.value.liveIslandEnabled) {
@@ -624,22 +640,24 @@ class MainViewModel(
 
     fun previewLiveIsland(kind: LiveIslandEventKind, phase: LiveIslandPhase) {
         val result = liveIslandScheduler.showPreview(kind, phase)
-        _isLiveIslandPreviewActive.value = result.posted
+        _isLiveIslandPreviewActive.value = result.posted || result.overlayShown
         val label = when {
             kind == LiveIslandEventKind.EXAM -> "考试实况"
             phase == LiveIslandPhase.IN_PROGRESS -> "课中进度"
             else -> "上课倒计时"
         }
         val msg = when {
-            !result.posted -> "未获得通知权限，请先允许应用发送通知"
+            result.overlayShown ->
+                "已在顶部挖孔弹出「$label」灵动胶囊（点击展开详情，上滑可收起）"
+            !result.posted -> "未获得通知或悬浮窗权限，请先授权"
             result.attachedHyperOsFocusParam && result.hyperOsCanShowFocus ->
                 "已通过小米超级岛协议发送「$label」（2分钟后自动收起）"
             result.usedNativeAndroid16Style && result.promotedOngoingGranted ->
                 "已发送「$label」并获系统实况晋升（顶部胶囊 / 锁屏展示）"
             result.attachedHyperOsFocusParam && !result.hyperOsCanShowFocus ->
-                "已发送「$label」（含超级岛参数）；当前 HyperOS 焦点权限未授权，仅在通知栏展示实况"
+                "已发送「$label」到通知栏；开启上方「顶部挖孔悬浮灵动胶囊」即可直接上岛"
             result.usedNativeAndroid16Style && !result.canPostPromoted ->
-                "已发送「$label」通知；如需登上顶部胶囊，请点击卡片上方「开启系统实况权限」"
+                "已发送「$label」通知；如需登上顶部胶囊，请开启实况权限或顶部悬浮胶囊"
             else ->
                 "已发送「$label」至锁屏与通知栏实时倒计时（2分钟后自动收起）"
         }
@@ -1100,9 +1118,9 @@ class MainViewModel(
     fun sendTestUpdatePush(context: Context) {
         val appCtx = context.applicationContext
         val sample = AppUpdateInfo(
-            versionName = "1.3.0",
+            versionName = "1.4.0",
             versionCode = BuildConfig.VERSION_CODE + 1,
-            releaseTitle = "啾比教务 v1.3.0 更新推送预览",
+            releaseTitle = "啾比教务 v1.4.0 更新推送预览",
             changelog = "• 新增 Android 16 原生实况灵动岛（上课 / 考试 / 日程实时进度与倒计时）\n• 支持自定义上课与考试的提前弹出分钟数\n• 支持直连 / 校外 WebVPN 智能通道自动切换\n• 持续优化课表、考试与成绩查询体验",
             publishedAt = java.time.LocalDate.now().toString(),
             apkSizeBytes = 15L * 1024L * 1024L,

@@ -8,13 +8,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.PorterDuff
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import cn.gdou.edu.timetable.MainActivity
 import cn.gdou.edu.timetable.domain.LiveIslandEvent
 import cn.gdou.edu.timetable.domain.LiveIslandEventKind
@@ -314,7 +314,7 @@ object HyperOsFocusPayloadBuilder {
         if (drawable != null) {
             val pad = (size * 0.24f).toInt()
             drawable.setBounds(pad, pad, size - pad, size - pad)
-            drawable.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            DrawableCompat.setTint(drawable, Color.WHITE)
             drawable.draw(canvas)
         }
         return Icon.createWithBitmap(bitmap)

@@ -51,6 +51,7 @@ class LiveIslandScheduler(
 
         if (!session.isLoggedIn || !settings.liveIslandEnabled) {
             if (!isPreviewActive()) {
+                LiveIslandOverlayService.hide(appContext)
                 LiveIslandNotificationManager.cancelLiveNotification(appContext)
             }
             cancelScheduledAlarm()
@@ -81,7 +82,17 @@ class LiveIslandScheduler(
                 event = resolution.activeEvent,
                 isPreview = false
             )
+            if (settings.liveIslandOverlayEnabled && LiveIslandNotificationManager.hasOverlayPermission(appContext)) {
+                LiveIslandOverlayService.showOrUpdate(
+                    context = appContext,
+                    event = resolution.activeEvent,
+                    isPreview = false
+                )
+            } else {
+                LiveIslandOverlayService.hide(appContext)
+            }
         } else if (!isPreviewActive()) {
+            LiveIslandOverlayService.hide(appContext)
             LiveIslandNotificationManager.cancelLiveNotification(appContext)
         }
 
@@ -108,16 +119,39 @@ class LiveIslandScheduler(
             event = previewEvent,
             isPreview = true
         )
-        if (result.posted) {
-            previewActiveUntilMs = nowMs + PREVIEW_TTL_MS
-            schedulePreviewCleanupAlarm(previewActiveUntilMs)
+        val expireAt = nowMs + PREVIEW_TTL_MS
+        val settings = settingsStore.settings.value
+        val overlayShown = if (settings.liveIslandOverlayEnabled &&
+            LiveIslandNotificationManager.hasOverlayPermission(appContext)
+        ) {
+            LiveIslandOverlayService.showOrUpdate(
+                context = appContext,
+                event = previewEvent,
+                isPreview = true,
+                previewExpireAtMs = expireAt
+            )
+        } else {
+            false
         }
-        return result
+        if (result.posted || overlayShown) {
+            previewActiveUntilMs = expireAt
+            schedulePreviewCleanupAlarm(expireAt)
+        }
+        return result.copy(overlayShown = overlayShown)
+    }
+
+    fun updateOverlayOffset(offsetDp: Int) {
+        LiveIslandOverlayService.updateOffset(appContext, offsetDp)
+    }
+
+    fun hideOverlayOnly() {
+        LiveIslandOverlayService.hide(appContext)
     }
 
     fun dismissPreview() {
         previewActiveUntilMs = 0L
         cancelPreviewCleanupAlarm()
+        LiveIslandOverlayService.hide(appContext)
         LiveIslandNotificationManager.cancelLiveNotification(appContext)
         refreshAsync()
     }
@@ -130,6 +164,7 @@ class LiveIslandScheduler(
         if (eventKey.isNotBlank()) {
             settingsStore.setDismissedLiveEventKey(eventKey)
         }
+        LiveIslandOverlayService.hide(appContext)
         LiveIslandNotificationManager.cancelLiveNotification(appContext)
         refreshAsync()
     }
@@ -137,6 +172,7 @@ class LiveIslandScheduler(
     fun cancelAll() {
         previewActiveUntilMs = 0L
         settingsStore.setDismissedLiveEventKey("")
+        LiveIslandOverlayService.hide(appContext)
         LiveIslandNotificationManager.cancelLiveNotification(appContext)
         cancelScheduledAlarm()
         cancelPreviewCleanupAlarm()

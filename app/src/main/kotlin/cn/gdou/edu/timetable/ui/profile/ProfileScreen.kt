@@ -119,6 +119,8 @@ fun ProfileScreen(
     onSetLiveIslandEventEnabled: (Boolean) -> Unit = {},
     onSetLiveIslandCourseLeadMinutes: (Int) -> Unit = {},
     onSetLiveIslandExamLeadMinutes: (Int) -> Unit = {},
+    onSetLiveIslandOverlayEnabled: (Boolean) -> Unit = {},
+    onSetLiveIslandOverlayYOffsetDp: (Int) -> Unit = {},
     onPreviewLiveIsland: (LiveIslandEventKind, LiveIslandPhase) -> Unit = { _, _ -> },
     onDismissLiveIslandPreview: () -> Unit = {},
     onSetThemeSeedColor: (Long) -> Unit,
@@ -662,6 +664,8 @@ fun ProfileScreen(
                     onSetEventEnabled = onSetLiveIslandEventEnabled,
                     onSetCourseLeadMinutes = onSetLiveIslandCourseLeadMinutes,
                     onSetExamLeadMinutes = onSetLiveIslandExamLeadMinutes,
+                    onSetOverlayEnabled = onSetLiveIslandOverlayEnabled,
+                    onSetOverlayYOffsetDp = onSetLiveIslandOverlayYOffsetDp,
                     onPreviewLiveIsland = onPreviewLiveIsland,
                     onDismissPreview = onDismissLiveIslandPreview
                 )
